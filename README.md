@@ -43,8 +43,8 @@ and the data reaches the GPU unquantised.
 
 | Package | What it is |
 | --- | --- |
-| `@yutannihilation/maplibre-warp-raster` | Renderer core: the custom-layer base class, tile scheduler, warp mesh, shader assembly and program cache. Source-format agnostic. |
-| `@yutannihilation/maplibre-warp-geotiff` | COG specifics: opening the file, building the tile pyramid, inferring a render pipeline from TIFF tags, texture formats. |
+| `@yutannihilation/maplibre-warp-raster` | Renderer core: the custom-layer base classes, tile scheduler, warp mesh, shader assembly and program cache, texture formats, the imagery and contour renderers. Source-format agnostic: a source is a sample layout plus a tile reader. |
+| `@yutannihilation/maplibre-warp-geotiff` | COG specifics: opening the file, building the tile pyramid, describing the samples from TIFF tags, reading tiles. |
 
 `examples/cog-basic` is a Vite app with eight datasets that exercise different
 paths: swisstopo PK1000 (EPSG:2056 oblique Mercator, RGB), NLCD land cover

@@ -12,8 +12,11 @@ things:
 Paths to this repository's source files are given relative to `packages/`;
 MapLibre's own files are named by their file name only. The two packages split along
 the source-format boundary: `maplibre-warp-raster` knows nothing about
-GeoTIFF, `maplibre-warp-geotiff` knows nothing about MapLibre beyond the base
-class it extends.
+GeoTIFF — it renders band planes described by a `SampleLayout` and read
+through a `PlanarTileSource` — and `maplibre-warp-geotiff` knows nothing
+about MapLibre beyond the base class it extends. Unqualified file names
+below (`renderer.ts`, `texture.ts`, …) are in
+`maplibre-warp-raster/src/renderer/`.
 
 ## 1. The MapLibre side: `CustomLayerInterface`
 
@@ -123,9 +126,12 @@ creating the layer-wide textures is caught and logged by `COGLayer.prerender`.
 ### Our implementation
 
 `RasterCustomLayer` (`maplibre-warp-raster/src/raster-custom-layer.ts`) is the
-abstract base that implements the interface; `COGLayer`
-(`maplibre-warp-geotiff/src/cog-layer.ts`) subclasses it and supplies the
-GeoTIFF-specific `createSource`.
+abstract base that implements the interface. `PlanarRasterLayer`
+(`maplibre-warp-raster/src/planar-raster-layer.ts`) adds everything a
+band-plane source shares — option validation, the live re-styling methods,
+projection and bounds, the mesh and the upload — and leaves one hook,
+`openSource`; `COGLayer` (`maplibre-warp-geotiff/src/cog-layer.ts`)
+implements it for GeoTIFF.
 
 ```
                  map.addLayer(new COGLayer({ geotiff }))
@@ -134,9 +140,10 @@ GeoTIFF-specific `createSource`.
 RasterCustomLayer.onAdd ──► ProgramCache, AbortController, "zoomend" listener
                                 │
                                 ▼  (async, retried with backoff)
-COGLayer.createSource   ──► open COG, resolve CRS, build tileset descriptor,
-                            infer render pipeline, return { descriptor,
-                            wgs84Bounds, loadTile }
+PlanarRasterLayer       ──► COGLayer.openSource: open COG, resolve CRS,
+  .createSource               build tileset descriptor, layout, tile source;
+                            then bounds, createRenderer, return
+                            { descriptor, wgs84Bounds, loadTile }
                                 │
                                 ▼
 attachSource            ──► new TileScheduler({ loadTile, uploadTile,
@@ -185,7 +192,9 @@ for the next `prerender`.
 
 ### 2.1 Opening the file
 
-`COGLayer.createSource` runs once per layer (and again on retry):
+`PlanarRasterLayer.createSource` runs once per layer (and again on retry).
+Steps 1–3 and the first half of step 4 are `COGLayer.openSource`; the rest
+is the base class:
 
 1. **Fetch the header.** `fetchGeoTIFF` dispatches on the `geotiff` prop.
    A URL goes to `@developmentseed/geotiff`'s `GeoTIFF.fromUrl`, which reads
@@ -195,10 +204,11 @@ for the next `prerender`.
    already-opened `GeoTIFF` is used as is. Neither of those makes HTTP
    requests or uses the semaphore.
 2. **Resolve the CRS.** The GeoTIFF's CRS is either an EPSG code (resolved
-   through `epsg.io` by default, cached) or WKT (parsed locally). proj4 builds
-   two converters, source ↔ EPSG:4326 and source ↔ EPSG:3857. The 3857
-   forward is wrapped in `makeClampedForwardTo3857` because proj4 returns
-   `NaN` at the poles.
+   through `epsg.io` by default, cached) or WKT (parsed locally).
+   `projectionFunctions` (`maplibre-warp-raster/src/projection-functions.ts`)
+   has proj4 build two converters, source ↔ EPSG:4326 and source ↔
+   EPSG:3857, plus metres per CRS unit. The 3857 forward is wrapped in
+   `makeClampedForwardTo3857` because proj4 returns `NaN` at the poles.
 3. **Build the tileset descriptor.** `geoTiffToDescriptor`
    (`geotiff-tileset.ts`) makes one `AffineTilesetLevel` per image: the
    overviews coarsest-first, then the full-resolution image as the finest
@@ -213,26 +223,33 @@ for the next `prerender`.
    that a COG pyramid is a stack of independent grids, not a quadtree; the
    traversal finds children by mapping a tile's CRS bounds into the next
    level's grid.
-4. **Infer the render pipeline.** Alongside the CRS lookup, an imagery layer
-   reads the primary IFD's `ExtraSamples` tag (`readExtraSamples`,
-   `bands.ts`), which the library does not prefetch and which decides
-   whether a fourth band is alpha or data. `inferRenderPipeline`
-   (`render-pipeline.ts`) then reads `SampleFormat`, `BitsPerSample`,
-   `SamplesPerPixel`, `PhotometricInterpretation`, `ColorMap` and nodata from
-   the tags, resolves the layer's `bands` and `rescale` (or its contour
-   options) against them, and returns a `GeoTiffRenderer`: a GL-free tile
-   loader, a bracket-only texture uploader, and a function that builds the
-   shader module chain for a tile. A `RangeError` here says the options do
-   not fit the file, which no retry can change, so it is rethrown as an
-   `UnrecoverableSourceError` and the source is not retried. A palette
-   image's `ColorMap` is parsed here too, so a missing or malformed one fails
-   while the source opens; the colormap texture itself is created by the
-   renderer's `prepare` in the first `prerender` (section 2.5).
+4. **Describe the samples, then create the renderer.** Alongside the CRS
+   lookup, an imagery layer reads the primary IFD's `ExtraSamples` tag
+   (`readExtraSamples`, `maplibre-warp-geotiff/src/tiff-layout.ts`), which
+   the library does not prefetch and which decides whether a fourth band is
+   alpha or data. `layoutFromTags` (same file) then reads `SampleFormat`,
+   `BitsPerSample`, `SamplesPerPixel`, `PhotometricInterpretation`,
+   `ColorMap`, nodata and GDAL scale/offset from the tags into a
+   `SampleLayout`: the sample type, nodata, the parsed palette, and — as
+   functions, so the renderer never learns TIFF's vocabulary — the default
+   band composite and the colour conversion. A missing or malformed
+   `ColorMap` fails here, while the source opens. `openSource` also wraps
+   the file's `fetchTile`/`fetchTiles` as a `PlanarTileSource` (section
+   2.3). Back in the base class, `createRenderer` (`renderer.ts`) resolves
+   the layer's `bands` and `rescale` (or its contour options) against the
+   layout and returns a `TileRenderer`: a GL-free tile loader, a
+   bracket-only texture uploader, and a function that builds the shader
+   module chain for a tile. A `RangeError` here says the options do not fit
+   the file, which no retry can change, so it is rethrown as an
+   `UnrecoverableSourceError` and the source is not retried. The colormap
+   texture itself is created by the renderer's `prepare` in the first
+   `prerender` (section 2.5).
 
-The `RasterSource` returned to the base class is three things: the descriptor,
-the dataset's WGS84 bounds (for culling), and a `loadTile(index, { signal })`
-closure that does the CPU half of the next two subsections and returns a
-`RasterTileData`, whose `upload(gl)` does the GPU half.
+The `RasterSource` returned to `RasterCustomLayer` is three things: the
+descriptor, the dataset's WGS84 bounds (for culling), and a
+`loadTile(index, { signal })` closure that does the CPU half of the next two
+subsections and returns a `RasterTileData`, whose `upload(gl)` does the GPU
+half.
 
 ### 2.2 Deciding which tiles to load
 
@@ -263,25 +280,27 @@ nor eviction touches it.
 
 ### 2.3 Fetching and decoding one tile
 
-`GeoTiffRenderer.loadTilePixels` → `fetchTilePixels` (`render-pipeline.ts`),
-asynchronous and GL-free:
+`TileRenderer.loadTilePixels` → `fetchTilePixels` (`renderer.ts`),
+asynchronous and GL-free, reading through the `PlanarTileSource` the layer
+supplied:
 
-- Imagery requests the tile alone, with
-  `image.fetchTile(x, y, { boundless: false, pool, signal })`. Contours
-  request the tile and its in-image neighbours, up to eight, through the
-  layer's `DecodedTileCache` (`tile-cache.ts`), an LRU of decoded tiles;
-  those not cached go out in one `fetchTiles` call, so the library can
-  coalesce their byte ranges. Either way, tiles are decoded in
-  `@developmentseed/geotiff`'s worker `DecoderPool`. `boundless: false`
-  means edge tiles come back clipped to the image, so the decoded width and
-  height can be smaller than the nominal tile size; everything downstream
-  uses the decoded size.
-- Each decoded tile becomes band planes, one typed array (`Uint8Array`,
-  `Uint16Array`, `Float32Array`, …) per band (`planarTile`). A
-  pixel-interleaved tile is de-interleaved in place the first time it is
-  seen, so a cached tile that neighbours several contour loads is split
-  once and the cache holds one copy. A band-separate tile
-  (`PlanarConfiguration = 2`) is used as it is.
+- Imagery requests the tile alone, with `source.fetchTile(z, x, y)`.
+  Contours request the tile and its in-level neighbours, up to eight,
+  through the renderer's `DecodedTileCache` (`tile-cache.ts`), an LRU of
+  decoded tiles keyed by level and index; those not cached go out in one
+  `source.fetchTiles` call when the source has one, so it can coalesce
+  their byte ranges.
+- `COGLayer`'s source maps level `z` to the overview or the full image and
+  calls `image.fetchTile(x, y, { boundless: false, pool, signal })`, so
+  tiles are decoded in `@developmentseed/geotiff`'s worker `DecoderPool`.
+  `boundless: false` means edge tiles come back clipped to the image, so the
+  decoded width and height can be smaller than the nominal tile size;
+  everything downstream uses the decoded size. Each decoded tile becomes a
+  `PlanarTile` — one typed array (`Uint8Array`, `Uint16Array`,
+  `Float32Array`, …) per band — before it enters the cache (`planarTile`,
+  `maplibre-warp-geotiff/src/geotiff-utils.ts`): a pixel-interleaved tile is
+  de-interleaved once, a band-separate tile (`PlanarConfiguration = 2`) is
+  used as it is.
 - For contours, the neighbours' edge texels are stitched around each plane
   as a one-texel halo (`halo.ts`). The contour seed interpolates by hand
   (section 3.4), and without the halo the outer half texel would clamp to
@@ -291,7 +310,7 @@ asynchronous and GL-free:
   Imagery goes without a halo: the same half-texel clamp is hard to see in
   a picture, as it was with hardware filtering, and a halo would cost up to
   eight extra fetches and decodes per tile.
-- The result, a `GeoTiffTilePixels`, is the planes, the content size, the
+- The result, a `TilePixels`, is the planes, the content size, the
   halo width (0 for imagery) and an optional content-sized validity mask
   from the GeoTIFF's mask IFD. Every band of the file is kept, whichever are
   drawn, so a later change of composite or contour band needs no reload.
@@ -336,7 +355,7 @@ frame however small the cap, and if any remain the scheduler asks for another
 frame. Without the cap a burst of tiles that finish decoding together (a fast
 zoom over a warm HTTP cache) would all land in one frame and stall it.
 
-`upload` is `uploadTile` in `cog-layer.ts`: `renderer.uploadTileTextures`,
+`upload` is `uploadTile` in `planar-raster-layer.ts`: `renderer.uploadTileTextures`,
 then `new GpuMesh`, then `renderer.buildPipeline`. If a step throws, whatever
 was created before it is released, and the scheduler fails the tile through
 the same bounded retry path as a rejected load, so one bad texture never
@@ -364,8 +383,8 @@ The mask, when present, becomes a separate `R8` `TEXTURE_2D`
 (`createTexture2D`) at the unpadded tile size with `NEAREST` filtering, so
 its edges never interpolate into a half-transparent fringe.
 
-Layer-wide textures go through `prerender` too. `COGLayer.prerender` calls
-`GeoTiffRenderer.prepare(gl)` before the tile uploads, so the pipelines built
+Layer-wide textures go through `prerender` too. `PlanarRasterLayer.prerender`
+calls `TileRenderer.prepare(gl)` before the tile uploads, so the pipelines built
 this frame can reference what it creates: a palette's colormap
 (`createColormapTexture`, a single-layer `TEXTURE_2D_ARRAY`) or the contour
 fill's colour lookup. `prepare` consumes its pending work before attempting
@@ -407,7 +426,7 @@ is below a threshold.
 
 ### 3.2 Building the mesh on the CPU
 
-`loadTile` in `cog-layer.ts`, once the pixels are decoded, composes four
+`loadTile` in `planar-raster-layer.ts`, once the pixels are decoded, composes four
 functions and hands them to the reprojector:
 
 ```
@@ -570,7 +589,7 @@ fragColor = vec4(color.rgb * color.a * u_opacity, color.a * u_opacity);
 
 which is the premultiplied form MapLibre's blend function expects.
 
-The chain for a tile is decided by `GeoTiffRenderer.buildPipeline`, in the
+The chain for a tile is decided by `TileRenderer.buildPipeline`, in the
 order seed → mask → stretch → colour. For an 8-bit RGB COG it is
 `BandTexture` alone, since 8-bit samples need no stretch; a mask adds
 `MaskTexture`. A uint16 multispectral composite is
