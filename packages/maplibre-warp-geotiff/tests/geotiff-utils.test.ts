@@ -1,7 +1,7 @@
 import type { RasterArray } from "@developmentseed/geotiff";
 import { describe, expect, it } from "vitest";
 
-import { bandPlanes } from "../src/geotiff-utils.js";
+import { bandPlanes, planarTile } from "../src/geotiff-utils.js";
 
 const base = {
   width: 2,
@@ -85,5 +85,27 @@ describe("bandPlanes", () => {
         bands: [new Uint8Array(3)],
       } as RasterArray),
     ).toThrow(RangeError);
+  });
+});
+
+describe("planarTile", () => {
+  it("turns a decoded tile into band planes with its size and mask", () => {
+    const mask = new Uint8Array([255, 0]);
+    const tile = planarTile({
+      x: 3,
+      y: 4,
+      array: {
+        ...base,
+        layout: "pixel-interleaved",
+        count: 2,
+        data: new Uint16Array([1, 2, 3, 4]),
+        mask,
+      },
+    });
+    expect(tile).toMatchObject({ width: 2, height: 1, mask });
+    expect(tile.planes.map((p) => Array.from(p))).toEqual([
+      [1, 3],
+      [2, 4],
+    ]);
   });
 });
