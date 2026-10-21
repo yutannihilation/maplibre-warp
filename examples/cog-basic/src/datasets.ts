@@ -73,12 +73,29 @@ export interface ImagerySpec {
    * end. Omit for 8-bit data drawn at full range.
    */
   stretch?: { max: number; initial: number };
+  /** A fixed stretch instead of a slider, for signed or odd-ranged data. */
+  rescale?: Rescale;
+}
+
+/** How a Zarr dataset is read; see `ZarrLayerProps`. */
+export interface ZarrSpec {
+  variable?: string;
+  selection?: Record<string, number>;
 }
 
 export interface Dataset {
   id: string;
   label: string;
+  /** A COG, or a GeoZarr store when `zarr` is set. */
   url: string;
+  /** Read with `ZarrLayer` rather than `COGLayer`. */
+  zarr?: ZarrSpec;
+  /**
+   * Fit the map to the dataset once it opens. Off for a dataset too large
+   * to look at whole, which starts at `center`/`zoom` instead.
+   * @default true
+   */
+  fit?: boolean;
   /** Where to fly when this dataset is selected. */
   center: [lng: number, lat: number];
   zoom: number;
@@ -96,7 +113,7 @@ export function stretchRescale(
   value: number,
 ): Rescale | undefined {
   if (!spec.stretch) {
-    return undefined;
+    return spec.rescale;
   }
   if (!(value > 0 && value <= spec.stretch.max)) {
     throw new RangeError(`stretch must be in (0, ${spec.stretch.max}]`);
@@ -266,6 +283,46 @@ export const DATASETS: Dataset[] = [
       includeLower: true,
       scheme: "YlGnBu",
       lines: false,
+    },
+  },
+  {
+    id: "dem-zarr",
+    label: "USGS 3DEP window as GeoZarr (local, 3 levels, float32) → contours",
+    url: "/dem.zarr",
+    zarr: {},
+    center: [-121.76, 46.85],
+    zoom: 11,
+    note: "Zarr v3 pyramid written by scripts/make-geozarr.py: spatial + proj + multiscales conventions, zstd chunks of 256².",
+    contour: {
+      domain: [200, 4400],
+      bins: 23,
+      includeLower: true,
+      scheme: "turbo",
+      lines: {
+        width: 0.8,
+        color: "rgba(60, 40, 20, 0.7)",
+        majorEvery: 5,
+        majorWidth: 1.6,
+      },
+    },
+  },
+  {
+    id: "aef-mosaic",
+    label:
+      "AlphaEarth embeddings 2025 (GeoZarr, EPSG:4326, 64 × int8, sharded)",
+    url: "https://s3.us-west-2.amazonaws.com/us-west-2.opendata.source.coop/tge-labs/aef-mosaic",
+    zarr: { variable: "embeddings", selection: { time: 8 } },
+    fit: false,
+    center: [139.7, 35.68],
+    zoom: 11,
+    note: "Single level at 10 m over the whole globe, so no fit and no zooming far out; 256² inner chunks read from 4096² shards.",
+    imagery: {
+      presets: [
+        { label: "embedding axes 0, 1, 2", bands: [0, 1, 2] },
+        { label: "embedding axes 3, 4, 5", bands: [3, 4, 5] },
+        { label: "axis 0 as grey", bands: [0] },
+      ],
+      rescale: [-127, 127],
     },
   },
 ];

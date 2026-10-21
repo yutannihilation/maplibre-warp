@@ -12,6 +12,7 @@
   "dependencies": {
     "@yutannihilation/maplibre-warp-geotiff": "workspace:^",
     "@yutannihilation/maplibre-warp-raster": "workspace:^",
+    "@yutannihilation/maplibre-warp-zarr": "workspace:^",
     "d3-scale-chromatic": "3.1.0",
     "maplibre-gl": "6.11.2"
   },
