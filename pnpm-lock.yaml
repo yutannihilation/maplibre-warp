@@ -161,9 +161,6 @@ importers:
       '@yutannihilation/maplibre-warp-raster':
         specifier: workspace:^
         version: link:../maplibre-warp-raster
-      proj4:
-        specifier: ^2.20.9
-        version: 2.22.0
     devDependencies:
       maplibre-gl:
         specifier: 6.11.2
@@ -183,6 +180,9 @@ importers:
       '@math.gl/culling':
         specifier: ^4.1.0
         version: 4.1.0
+      proj4:
+        specifier: ^2.20.9
+        version: 2.22.0
     devDependencies:
       maplibre-gl:
         specifier: 6.11.2

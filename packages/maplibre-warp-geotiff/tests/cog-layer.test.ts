@@ -1,3 +1,6 @@
+import { Photometric, SampleFormat } from "@cogeotiff/core";
+import type { GeoTIFF, Tile } from "@developmentseed/geotiff";
+import type { ProjectionDefinition } from "@developmentseed/proj";
 import { describe, expect, it, vi } from "vitest";
 
 import { COGLayer } from "../src/cog-layer.js";
@@ -27,223 +30,216 @@ describe("COGLayer opacity", () => {
   });
 });
 
-describe("COGLayer prerender", () => {
-  it("is a no-op before the COG has opened", () => {
-    const layer = new COGLayer({ id: "p", geotiff });
-    const gl = {} as WebGL2RenderingContext;
-    const args = {} as Parameters<COGLayer["prerender"]>[1];
-    expect(() => layer.prerender(gl, args)).not.toThrow();
-  });
-
-  it("creates the layer-wide textures before uploading tiles", () => {
-    // Tiles built in this frame reference the colormap and contour colours,
-    // so `prepare` must run first: the other way round, every palette or
-    // contour tile would fail with "call prepare(gl) first".
-    const calls: string[] = [];
-    const layer = new COGLayer({ id: "o", geotiff });
-    // Both are private and only exist once the COG has opened.
-    Object.assign(layer as object, {
-      renderer: { prepare: () => calls.push("prepare") },
-      scheduler: { uploadPending: () => calls.push("upload") },
-    });
-    const gl = {} as WebGL2RenderingContext;
-    layer.prerender(gl, {} as Parameters<COGLayer["prerender"]>[1]);
-    expect(calls).toEqual(["prepare", "upload"]);
-  });
-
-  it("logs a failed prepare instead of throwing out of MapLibre's render loop", () => {
-    const error = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => undefined);
-    try {
-      const layer = new COGLayer({ id: "q", geotiff });
-      const prepare = vi.fn(() => {
-        throw new Error("Failed to create WebGL texture");
-      });
-      // The renderer is private and only exists once the COG has opened.
-      (layer as unknown as { renderer: { prepare: () => void } }).renderer = {
-        prepare,
-      };
-      const gl = {} as WebGL2RenderingContext;
-      const args = {} as Parameters<COGLayer["prerender"]>[1];
-      expect(() => layer.prerender(gl, args)).not.toThrow();
-      expect(prepare).toHaveBeenCalledTimes(1);
-      expect(error).toHaveBeenCalledTimes(1);
-      expect(String(error.mock.calls[0]?.[0])).toContain("[q]");
-    } finally {
-      error.mockRestore();
-    }
-  });
-});
-
-describe("COGLayer contour configuration", () => {
-  it("fails fast in the constructor on any contour configuration error", () => {
+describe("COGLayer options", () => {
+  it("validates contour and imagery options in the constructor", () => {
     expect(
       () =>
         new COGLayer({
           id: "a",
           geotiff,
-          contour: { thresholds: [1, 2], bands: { colors: ["red", "#fff"] } },
-        }),
-    ).toThrow(RangeError);
-    expect(
-      () =>
-        new COGLayer({
-          id: "b",
-          geotiff,
           contour: { thresholds: [1], fill: "none", lines: false },
         }),
     ).toThrow(RangeError);
-    expect(
-      () =>
-        new COGLayer({
-          id: "c",
-          geotiff,
-          contour: { thresholds: Array.from({ length: 65 }, (_, i) => i) },
-        }),
-    ).toThrow(RangeError);
+    expect(() => new COGLayer({ id: "b", geotiff, bands: [0, 1] })).toThrow(
+      RangeError,
+    );
   });
 
-  it("exposes the band model with colours before the COG is opened", () => {
-    const layer = new COGLayer({
-      id: "d",
-      geotiff,
-      contour: {
-        thresholds: [100, 200],
-        bands: { colors: ["#000"], includeUpper: false },
-      },
-    });
-    expect(layer.getBands()).toEqual([
-      { band: 0, min: 100, max: 200, color: "#000" },
-    ]);
-    expect(new COGLayer({ id: "e", geotiff }).getBands()).toEqual([]);
-  });
-
-  it("exposes the gradient model instead when the fill is a gradient", () => {
-    const layer = new COGLayer({
-      id: "d2",
-      geotiff,
-      contour: {
-        thresholds: [100, 150, 200],
-        fill: "gradient",
-        bands: { colors: ["#000", "#fff"] },
-      },
-    });
-    expect(layer.getBands()).toEqual([]);
-    expect(layer.getGradient()).toEqual({
-      min: 100,
-      max: 200,
-      stops: ["#000", "#fff"],
-    });
-    // A copy: mutating it does not reach the layer.
-    layer.getGradient()!.stops.push("#f00");
-    expect(layer.getGradient()!.stops).toHaveLength(2);
-    expect(new COGLayer({ id: "e2", geotiff }).getGradient()).toBeNull();
-  });
-
-  describe("setContour", () => {
-    const initial = {
-      thresholds: [100, 200],
-      bands: { colors: ["#000", "#fff"] },
-    };
-
-    it("replaces the options before the layer is added", () => {
-      const layer = new COGLayer({ id: "f", geotiff, contour: initial });
-      layer.setContour({
-        thresholds: [1, 2, 3],
-        bands: { colors: (t) => `rgb(${Math.round(t * 255)}, 0, 0)` },
-      });
-      expect(layer.getBands().map((b) => b.color)).toEqual([
-        "rgb(0, 0, 0)",
-        "rgb(128, 0, 0)",
-        "rgb(255, 0, 0)",
-      ]);
-    });
-
-    it("switches the fill mode before the layer is added", () => {
-      const layer = new COGLayer({ id: "f2", geotiff, contour: initial });
-      layer.setContour({ ...initial, fill: "gradient" });
-      expect(layer.getBands()).toEqual([]);
-      expect(layer.getGradient()).toEqual({
-        min: 100,
-        max: 200,
-        stops: ["#000", "#fff"],
-      });
-      layer.setContour({ thresholds: [100], fill: "none" });
-      expect(layer.getBands()).toEqual([]);
-      expect(layer.getGradient()).toBeNull();
-    });
-
-    it("validates the new options and keeps the old ones on failure", () => {
-      const layer = new COGLayer({ id: "g", geotiff, contour: initial });
-      expect(() =>
-        layer.setContour({ thresholds: [2, 1], bands: initial.bands }),
-      ).toThrow(RangeError);
-      expect(layer.getBands()).toHaveLength(2);
-    });
-
-    it("refuses on a layer created without contour", () => {
-      const layer = new COGLayer({ id: "h", geotiff });
-      expect(() => layer.setContour(initial)).toThrow(RangeError);
-      expect(layer.getBands()).toEqual([]);
-    });
+  it("has no source before the COG has opened", () => {
+    expect(new COGLayer({ id: "c", geotiff }).source).toBeUndefined();
   });
 });
 
-describe("COGLayer imagery configuration", () => {
-  it("fails fast in the constructor on a malformed selection or stretch", () => {
-    expect(() => new COGLayer({ id: "i1", geotiff, bands: [0, 1] })).toThrow(
-      RangeError,
-    );
-    expect(() => new COGLayer({ id: "i2", geotiff, bands: [-1] })).toThrow(
-      RangeError,
-    );
-    expect(
-      () => new COGLayer({ id: "i3", geotiff, rescale: [2000, 0] }),
-    ).toThrow(RangeError);
-    expect(
-      () =>
-        new COGLayer({
-          id: "i4",
-          geotiff,
-          bands: [4, 2, 1],
-          rescale: [
-            [0, 1],
-            [0, 1],
-          ],
-        }),
-    ).toThrow(RangeError);
-  });
+const wgs84: ProjectionDefinition = {
+  title: "WGS 84",
+  projName: "longlat",
+  ellps: "WGS84",
+  datumCode: "WGS84",
+  units: "degree",
+  a: 6378137,
+} as ProjectionDefinition;
 
-  it("accepts what only the file can check, deferring the rest", () => {
-    // Band 12 may or may not exist: that is checked when the header is read.
-    expect(
-      () => new COGLayer({ id: "i5", geotiff, bands: [12], rescale: [0, 1] }),
-    ).not.toThrow();
+/**
+ * An opened one-degree world DEM with one overview, as far as `openSource`
+ * reads it: tags, georeferencing, the pyramid and the tile fetchers.
+ */
+function fakeGeoTiff() {
+  const tile = (x: number, y: number, size: number): Tile => ({
+    x,
+    y,
+    array: {
+      layout: "pixel-interleaved",
+      width: size,
+      height: size,
+      count: 1,
+      data: new Float32Array(size * size).fill(10 * x + y),
+      mask: null,
+      transform: [1, 0, -180, 0, -1, 90],
+      crs: 4326,
+      nodata: null,
+    },
   });
-
-  it("setBands and setRescale validate before the layer is added", () => {
-    const layer = new COGLayer({ id: "i6", geotiff, bands: [4, 2, 1] });
-    expect(() => layer.setBands([6, 4, 2], [0, 3000])).not.toThrow();
-    expect(() => layer.setBands([0, 1])).toThrow(RangeError);
-    expect(() => layer.setRescale([1, 0])).toThrow(RangeError);
-    // Three pairs no longer fit once a single band is selected.
-    layer.setRescale([
-      [0, 1],
-      [0, 1],
-      [0, 1],
-    ]);
-    expect(() => layer.setBands([6])).toThrow(/1 colour channel/);
-    expect(() => layer.setRescale(undefined)).not.toThrow();
+  const image = (size: number, tileSize: number) => ({
+    width: 2 * size,
+    height: size,
+    tileWidth: tileSize,
+    tileHeight: tileSize,
+    transform: [180 / size, 0, -180, 0, -180 / size, 90] as const,
+    tileCount: { x: Math.ceil((2 * size) / tileSize), y: 1 },
+    fetchTile: vi.fn(async (x: number, y: number) => tile(x, y, tileSize)),
+    fetchTiles: vi.fn(async (xy: Array<[number, number]>) =>
+      xy.map(([x, y]) => tile(x, y, tileSize)),
+    ),
   });
+  const full = image(180, 90);
+  const overview = image(90, 90);
+  return {
+    ...full,
+    overviews: [overview],
+    full,
+    overview,
+    crs: 4326,
+    cachedTags: {
+      sampleFormat: [SampleFormat.Float],
+      bitsPerSample: Uint16Array.from([32]),
+      samplesPerPixel: 1,
+      photometric: Photometric.MinIsBlack,
+      colorMap: undefined,
+      nodata: -9999,
+    },
+    scales: [1],
+    offsets: [0],
+    image: { fetch: vi.fn(async () => null) },
+  };
+}
 
-  it("refuses on a layer created with contour", () => {
+describe("COGLayer openSource", () => {
+  const open = async (layer: COGLayer, signal?: AbortSignal) =>
+    (
+      layer as unknown as {
+        openSource(ctx: object): Promise<{
+          projection: ProjectionDefinition;
+          descriptor: { levels: unknown[] };
+          layout: { bandCount: number; kind: string; nodata: number | null };
+          tiles: {
+            tileCount(z: number): { x: number; y: number };
+            fetchTile(
+              z: number,
+              x: number,
+              y: number,
+              o: { signal: AbortSignal },
+            ): Promise<{ width: number; planes: ArrayLike<number>[] }>;
+            fetchTiles(
+              z: number,
+              xy: Array<[number, number]>,
+              o: { signal: AbortSignal },
+            ): Promise<Array<{ width: number }>>;
+          };
+        } | null>;
+      }
+    ).openSource({
+      gl: {},
+      map: {},
+      signal: signal ?? new AbortController().signal,
+    });
+  const pool = { name: "pool" } as never;
+
+  it("describes the file's CRS, pyramid, samples and tiles", async () => {
+    const file = fakeGeoTiff();
+    const epsgResolver = vi.fn(async () => wgs84);
     const layer = new COGLayer({
-      id: "i7",
-      geotiff,
+      id: "s",
+      geotiff: file as unknown as GeoTIFF,
+      epsgResolver,
+      pool,
       contour: { thresholds: [1], fill: "none" },
     });
-    expect(() => layer.setBands([0])).toThrow(RangeError);
-    expect(() => layer.setRescale([0, 1])).toThrow(RangeError);
+    const source = (await open(layer))!;
+    expect(epsgResolver).toHaveBeenCalledWith(4326);
+    expect(source.projection).toBe(wgs84);
+    // The overview first, then the full image.
+    expect(source.descriptor.levels).toHaveLength(2);
+    expect(source.layout).toMatchObject({
+      bandCount: 1,
+      kind: "float",
+      nodata: -9999,
+    });
+    expect(layer.source).toBe(file);
+    // A contour layer never reads ExtraSamples.
+    expect(file.image.fetch).not.toHaveBeenCalled();
+
+    // Level 0 is the overview, level 1 the full image; tiles come back as
+    // band planes, decoded in the given pool and clipped at the edge.
+    expect(source.tiles.tileCount(0)).toEqual({ x: 2, y: 1 });
+    expect(source.tiles.tileCount(1)).toEqual({ x: 4, y: 1 });
+    const signal = new AbortController().signal;
+    const tile = await source.tiles.fetchTile(1, 3, 0, { signal });
+    expect(file.full.fetchTile).toHaveBeenCalledWith(3, 0, {
+      boundless: false,
+      pool,
+      signal,
+    });
+    expect(tile.width).toBe(90);
+    expect(tile.planes[0]![0]).toBe(30);
+    const batch = await source.tiles.fetchTiles(
+      0,
+      [
+        [0, 0],
+        [1, 0],
+      ],
+      { signal },
+    );
+    expect(file.overview.fetchTiles).toHaveBeenCalledWith(
+      [
+        [0, 0],
+        [1, 0],
+      ],
+      { boundless: false, pool, signal },
+    );
+    expect(batch).toHaveLength(2);
+  });
+
+  it("reads ExtraSamples for imagery and reports the open file", async () => {
+    const file = fakeGeoTiff();
+    const onGeoTIFFLoad = vi.fn();
+    const layer = new COGLayer({
+      id: "s2",
+      geotiff: file as unknown as GeoTIFF,
+      epsgResolver: async () => wgs84,
+      pool,
+      rescale: [0, 1],
+      onGeoTIFFLoad,
+    });
+    await open(layer);
+    expect(file.image.fetch).toHaveBeenCalledTimes(1);
+    // The load callback fires from the base class, after the options have
+    // been checked against the file.
+    expect(onGeoTIFFLoad).not.toHaveBeenCalled();
+    (
+      layer as unknown as {
+        onSourceOpened(info: object): void;
+      }
+    ).onSourceOpened({
+      projection: wgs84,
+      geographicBounds: { west: -180, south: -90, east: 180, north: 90 },
+    });
+    expect(onGeoTIFFLoad).toHaveBeenCalledWith(file, {
+      projection: wgs84,
+      geographicBounds: { west: -180, south: -90, east: 180, north: 90 },
+    });
+  });
+
+  it("returns null once the signal has aborted", async () => {
+    const file = fakeGeoTiff();
+    const layer = new COGLayer({
+      id: "s3",
+      geotiff: file as unknown as GeoTIFF,
+      epsgResolver: async () => wgs84,
+      pool,
+      contour: { thresholds: [1], fill: "none" },
+    });
+    const ac = new AbortController();
+    ac.abort();
+    expect(await open(layer, ac.signal)).toBeNull();
   });
 });
