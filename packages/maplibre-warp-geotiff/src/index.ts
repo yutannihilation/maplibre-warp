@@ -5,10 +5,4 @@ export {
   imageForLevel,
 } from "./geotiff-tileset.js";
 export { bandPlanes, fetchGeoTIFF, planarTile } from "./geotiff-utils.js";
-export type { BandSelectionTags } from "./tiff-layout.js";
-export {
-  colorConversion,
-  layoutFromTags,
-  readExtraSamples,
-  resolveBandSelection,
-} from "./tiff-layout.js";
+export { layoutFromTags, readExtraSamples } from "./tiff-layout.js";
