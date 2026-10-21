@@ -17,8 +17,16 @@ export {
 } from "./mercator.js";
 export type { TileMeshData } from "./mesh.js";
 export { buildTileMesh, DEFAULT_MAX_ERROR, GpuMesh } from "./mesh.js";
+export type {
+  GeographicBounds,
+  PlanarRasterLayerProps,
+  PlanarSource,
+} from "./planar-raster-layer.js";
+export { PlanarRasterLayer } from "./planar-raster-layer.js";
 export type { ViewportProjection } from "./projection.js";
 export { projectionFromVariant } from "./projection.js";
+export type { ProjectionFunctions } from "./projection-functions.js";
+export { projectionFunctions } from "./projection-functions.js";
 export type {
   RasterCustomLayerProps,
   RasterSource,

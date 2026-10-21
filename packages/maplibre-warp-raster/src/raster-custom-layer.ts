@@ -280,7 +280,7 @@ export abstract class RasterCustomLayer implements CustomLayerInterface {
     // this nudge or they would wait for the next unrelated repaint.
     map.on("zoomend", this.repaintOnZoomEnd);
 
-    void this.openSource(map, gl, controller.signal);
+    void this.openWithRetry(map, gl, controller.signal);
   }
 
   private readonly repaintOnZoomEnd = (): void => {
@@ -296,7 +296,7 @@ export abstract class RasterCustomLayer implements CustomLayerInterface {
    * logged rejection. That is a worse outcome than a failed tile, because it
    * takes out the whole layer rather than one tile's footprint.
    */
-  private async openSource(
+  private async openWithRetry(
     map: MapLibreMap,
     gl: WebGL2RenderingContext,
     signal: AbortSignal,
