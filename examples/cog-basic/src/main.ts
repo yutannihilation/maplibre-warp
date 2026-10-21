@@ -2,7 +2,7 @@ import { COGLayer } from "@yutannihilation/maplibre-warp-geotiff";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 
-import type { ContourFill } from "@yutannihilation/maplibre-warp-geotiff";
+import type { ContourFill } from "@yutannihilation/maplibre-warp-raster";
 import type { LayerSpecification, ProjectionSpecification } from "maplibre-gl";
 // maplibre-gl v6 resolves its worker through a dynamic `new URL()`, which no
 // bundler can statically analyse, so the worker chunk is never emitted and the

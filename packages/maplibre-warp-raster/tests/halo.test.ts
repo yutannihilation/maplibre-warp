@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { NeighbourOffset } from "../src/halo.js";
+import type { NeighbourOffset } from "../src/renderer/halo.js";
 import {
   HALO,
   NEIGHBOUR_OFFSETS,
   neighbourCoordinates,
   neighbourIndex,
   stitchHalo,
-} from "../src/halo.js";
+} from "../src/renderer/halo.js";
 
 /** A `w × h` plane filled with `fill(col, row)`. */
 function tile(

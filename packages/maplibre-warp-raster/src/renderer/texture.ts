@@ -1,5 +1,5 @@
 /**
- * GeoTIFF sample layout → WebGL2 texture format, and texture upload.
+ * Sample layout → WebGL2 texture format, and texture upload.
  *
  * The format table is ported from @developmentseed/deck.gl-raster's
  * `deck.gl-geotiff/src/geotiff/texture.ts` (MIT, Development Seed), translated
@@ -8,8 +8,8 @@
  * needs.
  */
 
-import { SampleFormat } from "@cogeotiff/core";
-import type { ValueSamplerKind } from "@yutannihilation/maplibre-warp-raster/gpu-modules";
+import type { ValueSamplerKind } from "../gpu-modules/texture-sampling.js";
+import type { BitWidth, ScalarKind } from "./sample-layout.js";
 
 /**
  * How a shader must declare the sampler for a given format: the seeds'
@@ -36,10 +36,8 @@ export interface GLTextureFormat {
   bytesPerPixel: number;
 }
 
-type ScalarKind = "unorm" | "sint" | "float";
 /** One channel for every band layer; four for the RGBA colour lookups. */
-type ChannelCount = 1 | 4;
-type BitWidth = 8 | 16 | 32;
+export type ChannelCount = 1 | 4;
 type FormatKey = `${ChannelCount}:${ScalarKind}:${BitWidth}`;
 
 type FormatTable = Partial<Record<FormatKey, GLTextureFormat>>;
@@ -120,54 +118,6 @@ function formatTable(gl: WebGL2RenderingContext): FormatTable {
   return table;
 }
 
-/** Map a GeoTIFF `SampleFormat` to a scalar kind. */
-function inferScalarKind(sampleFormat: SampleFormat[]): ScalarKind {
-  const first = sampleFormat[0]!;
-  for (let i = 1; i < sampleFormat.length; i++) {
-    if (sampleFormat[i] !== first) {
-      throw new Error(
-        `Unsupported varying SampleFormat ${sampleFormat}. All samples must have the same format.`,
-      );
-    }
-  }
-  switch (first) {
-    case SampleFormat.Uint:
-      return "unorm";
-    case SampleFormat.Int:
-      return "sint";
-    case SampleFormat.Float:
-      return "float";
-    default:
-      throw new Error(`Unsupported SampleFormat ${sampleFormat}`);
-  }
-}
-
-function verifyChannelCount(samplesPerPixel: number): ChannelCount {
-  if (samplesPerPixel === 1 || samplesPerPixel === 4) {
-    return samplesPerPixel;
-  }
-  throw new Error(
-    `Unsupported SamplesPerPixel ${samplesPerPixel}. Only 1 or 4 are supported.`,
-  );
-}
-
-function verifyBitWidth(bitsPerSample: ArrayLike<number>): BitWidth {
-  const first = bitsPerSample[0]!;
-  for (let i = 1; i < bitsPerSample.length; i++) {
-    if (bitsPerSample[i] !== first) {
-      throw new Error(
-        `Unsupported varying BitsPerSample ${Array.from(bitsPerSample)}. All samples must have the same bit width.`,
-      );
-    }
-  }
-  if (first !== 8 && first !== 16 && first !== 32) {
-    throw new Error(
-      `Unsupported BitsPerSample ${first}. Only 8, 16 or 32 are supported.`,
-    );
-  }
-  return first;
-}
-
 /**
  * Resolve the WebGL2 texture format for a sample layout: one channel for a
  * band layer of any sample type the table knows, or four 8-bit unsigned
@@ -175,19 +125,25 @@ function verifyBitWidth(bitsPerSample: ArrayLike<number>): BitWidth {
  */
 export function inferTextureFormat(
   gl: WebGL2RenderingContext,
-  samplesPerPixel: number,
-  bitsPerSample: ArrayLike<number>,
-  sampleFormat: SampleFormat[],
+  channels: ChannelCount,
+  bits: BitWidth,
+  kind: ScalarKind,
 ): GLTextureFormat {
-  const channelCount = verifyChannelCount(samplesPerPixel);
-  const bitWidth = verifyBitWidth(bitsPerSample);
-  const scalarKind = inferScalarKind(sampleFormat);
-
-  const key: FormatKey = `${channelCount}:${scalarKind}:${bitWidth}`;
+  if (channels !== 1 && channels !== 4) {
+    throw new Error(
+      `Unsupported channel count ${channels}. Only 1 or 4 are supported.`,
+    );
+  }
+  if (bits !== 8 && bits !== 16 && bits !== 32) {
+    throw new Error(
+      `Unsupported bit width ${bits}. Only 8, 16 or 32 are supported.`,
+    );
+  }
+  const key: FormatKey = `${channels}:${kind}:${bits}`;
   const entry = formatTable(gl)[key];
   if (!entry) {
     throw new Error(
-      `Unsupported texture format for SamplesPerPixel=${samplesPerPixel}, BitsPerSample=${bitWidth}, SampleFormat=${sampleFormat}`,
+      `Unsupported texture format for ${channels} channel(s) of ${bits}-bit ${kind} samples`,
     );
   }
   return entry;
