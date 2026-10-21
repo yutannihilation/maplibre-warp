@@ -6,8 +6,10 @@ import type {
   Priority,
   RasterArray,
   RasterTypedArray,
+  Tile,
 } from "@developmentseed/geotiff";
 import { GeoTIFF } from "@developmentseed/geotiff";
+import type { PlanarTile } from "@yutannihilation/maplibre-warp-raster";
 import { allocateLike } from "@yutannihilation/maplibre-warp-raster";
 
 /**
@@ -55,6 +57,16 @@ export function bandPlanes(array: RasterArray): RasterTypedArray[] {
     planes.push(plane);
   }
   return planes;
+}
+
+/**
+ * A decoded tile as the renderer's {@link PlanarTile}: one plane per band
+ * (see {@link bandPlanes}), the decoded size and the validity mask.
+ */
+export function planarTile(tile: Tile): PlanarTile {
+  const { array } = tile;
+  const { width, height, mask } = array;
+  return { width, height, planes: bandPlanes(array), mask };
 }
 
 export async function fetchGeoTIFF(

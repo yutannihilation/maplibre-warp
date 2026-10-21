@@ -78,6 +78,13 @@ export {
   validateRescale,
 } from "./renderer/imagery.js";
 export type {
+  RendererOptions,
+  TilePixels,
+  TileRenderer,
+  TileTextures,
+} from "./renderer/renderer.js";
+export { createRenderer } from "./renderer/renderer.js";
+export type {
   BitWidth,
   ColorConversion,
   PlanarTile,
@@ -99,6 +106,11 @@ export {
   createTextureArray,
   inferTextureFormat,
 } from "./renderer/texture.js";
+export {
+  DEFAULT_TILE_CACHE_BYTES,
+  DecodedTileCache,
+  tileByteLength,
+} from "./renderer/tile-cache.js";
 export type { RasterTypedArray } from "./renderer/typed-array.js";
 export { abortError, allocateLike, toGlView } from "./renderer/typed-array.js";
 export type {
