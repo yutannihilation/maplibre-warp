@@ -17,16 +17,23 @@ import {
 } from "@developmentseed/proj";
 import type {
   Bounds,
+  ContourBandWithColor,
+  ContourGradient,
+  ContourRenderOptions,
+  ImageryRenderOptions,
   Point,
   RasterCustomLayerProps,
   RasterSource,
   RasterTileData,
   RasterTilePayload,
   RenderPipeline,
+  Rescale,
+  ResolvedContourOptions,
   TileIndex,
   TileMeshData,
 } from "@yutannihilation/maplibre-warp-raster";
 import {
+  abortError,
   buildTileMesh,
   createInitialWebMercatorTriangulation,
   DEFAULT_MAX_ERROR,
@@ -35,26 +42,17 @@ import {
   MAX_WEB_MERCATOR_LAT,
   mercatorFromEPSG3857,
   RasterCustomLayer,
+  resolveContourOptions,
   UnrecoverableSourceError,
+  validateImageryOptions,
 } from "@yutannihilation/maplibre-warp-raster";
 import type { CustomRenderMethodInput, Map as MapLibreMap } from "maplibre-gl";
 import proj4 from "proj4";
-import type { ImageryRenderOptions, Rescale } from "./bands.js";
-import { readExtraSamples, validateImageryOptions } from "./bands.js";
 import { geoTiffToDescriptor, imageForLevel } from "./geotiff-tileset.js";
-import { abortError, fetchGeoTIFF } from "./geotiff-utils.js";
-import type {
-  ContourBandWithColor,
-  ContourGradient,
-  ContourRenderOptions,
-  GeoTiffRenderer,
-  GeoTiffTilePixels,
-  ResolvedContourOptions,
-} from "./render-pipeline.js";
-import {
-  inferRenderPipeline,
-  resolveContourOptions,
-} from "./render-pipeline.js";
+import { fetchGeoTIFF } from "./geotiff-utils.js";
+import type { GeoTiffRenderer, GeoTiffTilePixels } from "./render-pipeline.js";
+import { inferRenderPipeline } from "./render-pipeline.js";
+import { readExtraSamples } from "./tiff-layout.js";
 
 /**
  * Default per-origin request cap. Six matches the browser's HTTP/1.1

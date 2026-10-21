@@ -8,6 +8,7 @@ import type {
   RasterTypedArray,
 } from "@developmentseed/geotiff";
 import { GeoTIFF } from "@developmentseed/geotiff";
+import { allocateLike } from "@yutannihilation/maplibre-warp-raster";
 
 /**
  * One `width × height` plane per band, whichever layout the tile was decoded
@@ -56,21 +57,6 @@ export function bandPlanes(array: RasterArray): RasterTypedArray[] {
   return planes;
 }
 
-/** A zero-filled typed array of `length` with the same element type as `source`. */
-export function allocateLike(
-  source: RasterTypedArray,
-  length: number,
-): RasterTypedArray {
-  return new (source.constructor as new (n: number) => RasterTypedArray)(
-    length,
-  );
-}
-
-/** The rejection every aborted tile load carries. */
-export function abortError(): DOMException {
-  return new DOMException("Tile load aborted", "AbortError");
-}
-
 export async function fetchGeoTIFF(
   input: GeoTIFF | string | URL | ArrayBuffer,
   options: {
@@ -86,14 +72,4 @@ export async function fetchGeoTIFF(
     return await GeoTIFF.fromArrayBuffer(input);
   }
   return input;
-}
-
-/** Convert a typed array to a plain `ArrayBufferView` WebGL will accept. */
-export function toGlView(data: ArrayBufferView): ArrayBufferView {
-  // WebGL rejects `Uint8ClampedArray` in some implementations; view the same
-  // bytes as a `Uint8Array` instead.
-  if (data instanceof Uint8ClampedArray) {
-    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  }
-  return data;
 }

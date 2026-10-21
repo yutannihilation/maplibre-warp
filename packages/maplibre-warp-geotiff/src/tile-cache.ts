@@ -15,7 +15,7 @@
  */
 
 import type { DecoderPool, GeoTIFF, Tile } from "@developmentseed/geotiff";
-import { abortError } from "./geotiff-utils.js";
+import { abortError } from "@yutannihilation/maplibre-warp-raster";
 
 /** The part of `GeoTIFF` / `Overview` the cache needs. */
 export type TileSource = Pick<GeoTIFF, "fetchTile" | "fetchTiles">;

@@ -1,4 +1,3 @@
-import { SampleFormat } from "@cogeotiff/core";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -6,7 +5,7 @@ import {
   createTexture2D,
   createTextureArray,
   inferTextureFormat,
-} from "../src/texture.js";
+} from "../src/renderer/texture.js";
 
 /**
  * A stand-in for `WebGL2RenderingContext` that returns each enum's *name*
@@ -18,13 +17,13 @@ const gl = new Proxy(
   { get: (_target, name) => name },
 ) as unknown as WebGL2RenderingContext;
 
-const UINT = [SampleFormat.Uint];
-const INT = [SampleFormat.Int];
-const FLOAT = [SampleFormat.Float];
+const UINT = "unorm";
+const INT = "sint";
+const FLOAT = "float";
 
 describe("inferTextureFormat", () => {
   it("maps 8-bit unsigned samples to normalised formats", () => {
-    expect(inferTextureFormat(gl, 1, [8], UINT)).toMatchObject({
+    expect(inferTextureFormat(gl, 1, 8, UINT)).toMatchObject({
       internalFormat: "R8",
       format: "RED",
       type: "UNSIGNED_BYTE",
@@ -33,7 +32,7 @@ describe("inferTextureFormat", () => {
       normalized: true,
       bytesPerPixel: 1,
     });
-    expect(inferTextureFormat(gl, 4, [8, 8, 8, 8], UINT)).toMatchObject({
+    expect(inferTextureFormat(gl, 4, 8, UINT)).toMatchObject({
       internalFormat: "RGBA8",
       bytesPerPixel: 4,
     });
@@ -42,7 +41,7 @@ describe("inferTextureFormat", () => {
   it("maps 16-bit unsigned samples to integer formats, not normalised ones", () => {
     // WebGL2 has no core normalised 16-bit format, so these must be sampled
     // with a usampler2D and scaled in the shader.
-    const format = inferTextureFormat(gl, 1, [16], UINT);
+    const format = inferTextureFormat(gl, 1, 16, UINT);
     expect(format).toMatchObject({
       internalFormat: "R16UI",
       format: "RED_INTEGER",
@@ -54,17 +53,17 @@ describe("inferTextureFormat", () => {
   });
 
   it("maps signed and floating-point samples", () => {
-    expect(inferTextureFormat(gl, 1, [16], INT)).toMatchObject({
+    expect(inferTextureFormat(gl, 1, 16, INT)).toMatchObject({
       internalFormat: "R16I",
       sampler: "int",
     });
-    expect(inferTextureFormat(gl, 1, [32], FLOAT)).toMatchObject({
+    expect(inferTextureFormat(gl, 1, 32, FLOAT)).toMatchObject({
       internalFormat: "R32F",
       sampler: "float",
       // Linear filtering of float textures needs OES_texture_float_linear.
       filterable: false,
     });
-    expect(inferTextureFormat(gl, 1, [32], UINT)).toMatchObject({
+    expect(inferTextureFormat(gl, 1, 32, UINT)).toMatchObject({
       internalFormat: "R32UI",
       type: "UNSIGNED_INT",
       sampler: "uint",
@@ -72,65 +71,42 @@ describe("inferTextureFormat", () => {
   });
 
   it("covers every single-channel type the band array can hold", () => {
-    for (const [bits, format] of [
-      [8, SampleFormat.Uint],
-      [16, SampleFormat.Uint],
-      [32, SampleFormat.Uint],
-      [8, SampleFormat.Int],
-      [16, SampleFormat.Int],
-      [32, SampleFormat.Int],
-      [32, SampleFormat.Float],
+    for (const [bits, kind] of [
+      [8, UINT],
+      [16, UINT],
+      [32, UINT],
+      [8, INT],
+      [16, INT],
+      [32, INT],
+      [32, FLOAT],
     ] as const) {
-      expect(() => inferTextureFormat(gl, 1, [bits], [format])).not.toThrow();
+      expect(() => inferTextureFormat(gl, 1, bits, kind)).not.toThrow();
     }
   });
 
   it("has no multi-channel row beyond the RGBA8 colour lookup", () => {
-    expect(() => inferTextureFormat(gl, 4, [16, 16, 16, 16], UINT)).toThrow(
+    expect(() => inferTextureFormat(gl, 4, 16, UINT)).toThrow(
       /Unsupported texture format/,
     );
-    expect(() => inferTextureFormat(gl, 4, [32, 32, 32, 32], FLOAT)).toThrow(
+    expect(() => inferTextureFormat(gl, 4, 32, FLOAT)).toThrow(
       /Unsupported texture format/,
     );
-  });
-
-  it("rejects mixed bit widths and mixed sample formats", () => {
-    expect(() => inferTextureFormat(gl, 4, [8, 16, 8, 8], UINT)).toThrow(
-      /varying BitsPerSample/,
-    );
-    expect(() =>
-      inferTextureFormat(
-        gl,
-        4,
-        [8, 8, 8, 8],
-        [
-          SampleFormat.Uint,
-          SampleFormat.Int,
-          SampleFormat.Uint,
-          SampleFormat.Uint,
-        ],
-      ),
-    ).toThrow(/varying SampleFormat/);
   });
 
   it("rejects channel counts and bit widths outside the supported set", () => {
     for (const channels of [2, 3, 5]) {
-      expect(() => inferTextureFormat(gl, channels, [8], UINT)).toThrow(
-        /Unsupported SamplesPerPixel/,
+      expect(() => inferTextureFormat(gl, channels as 1, 8, UINT)).toThrow(
+        /Unsupported channel count/,
       );
     }
-    expect(() => inferTextureFormat(gl, 1, [64], UINT)).toThrow(
-      /Unsupported BitsPerSample/,
+    expect(() => inferTextureFormat(gl, 1, 64 as 8, UINT)).toThrow(
+      /Unsupported bit width/,
     );
   });
 
   it("has no gaps in the 8-bit unsigned path the COG layer depends on", () => {
     for (const channels of [1, 4] as const) {
-      const bits = Array.from({ length: channels }, () => 8);
-      const formats = Array.from({ length: channels }, () => SampleFormat.Uint);
-      expect(() =>
-        inferTextureFormat(gl, channels, bits, formats),
-      ).not.toThrow();
+      expect(() => inferTextureFormat(gl, channels, 8, UINT)).not.toThrow();
     }
   });
 });
@@ -208,7 +184,7 @@ function makeStubGl() {
 
 describe("texture upload pixel-store handling", () => {
   const rgba8 = (gl: WebGL2RenderingContext) =>
-    inferTextureFormat(gl, 4, [8, 8, 8, 8], UINT);
+    inferTextureFormat(gl, 4, 8, UINT);
 
   it("uploads tightly packed, unflipped and un-premultiplied, whatever the state was", () => {
     const { gl, uploadState } = makeStubGl();
@@ -250,7 +226,7 @@ describe("texture upload pixel-store handling", () => {
       width: 2,
       height: 2,
       planes: [new Uint16Array(4), new Uint16Array(4)],
-      format: inferTextureFormat(gl, 1, [16], UINT),
+      format: inferTextureFormat(gl, 1, 16, UINT),
     });
     expect(uploadState).toEqual({
       alignment: 1,
@@ -272,7 +248,7 @@ describe("createTextureArray", () => {
       width: 2,
       height: 2,
       planes,
-      format: inferTextureFormat(gl, 1, [32], FLOAT),
+      format: inferTextureFormat(gl, 1, 32, FLOAT),
     });
     expect(calls.find(([name]) => name === "texStorage3D")).toEqual([
       "texStorage3D",
@@ -298,7 +274,7 @@ describe("createTextureArray", () => {
 
   it("refuses more layers than the context allows, and none at all", () => {
     const { gl } = makeStubGl();
-    const format = inferTextureFormat(gl, 1, [8], UINT);
+    const format = inferTextureFormat(gl, 1, 8, UINT);
     expect(() =>
       createTextureArray(gl, {
         width: 1,
