@@ -102,6 +102,15 @@ describe("openZarrNode with a URL", () => {
     expect(requested).toContain("/zarr.json");
   });
 
+  it("resolves a relative URL against the document, as the example does", async () => {
+    const { store } = await sample();
+    // jsdom's document lives at http://localhost:3000/.
+    const requested = serve(store, "http://localhost:3000/dem.zarr");
+    const { node } = await openZarrNode("/dem.zarr", { signal: signal() });
+    expect(node.kind).toBe("group");
+    expect(requested).toContain("/zarr.json");
+  });
+
   it("accepts a URL object and resolves `variable` with a trailing slash or not", async () => {
     const { store } = await sample();
     serve(store, "http://example.test/store");

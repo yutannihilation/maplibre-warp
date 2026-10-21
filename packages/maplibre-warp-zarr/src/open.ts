@@ -38,9 +38,13 @@ export async function openZarrNode(
   if (isNode(input)) {
     node = input;
   } else {
-    // zarrita resolves keys against the URL, so it needs a trailing slash
-    // to keep the last path segment.
-    const url = new URL(input instanceof URL ? input.href : input);
+    // A relative URL is resolved against the page, as a `<script>` would
+    // be; zarrita then resolves keys against the URL, so it needs a
+    // trailing slash to keep the last path segment.
+    const url = new URL(
+      input instanceof URL ? input.href : input,
+      typeof document === "undefined" ? undefined : document.baseURI,
+    );
     if (!url.pathname.endsWith("/")) {
       url.pathname = `${url.pathname}/`;
     }
