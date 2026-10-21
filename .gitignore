@@ -7,3 +7,7 @@ coverage/
 
 # Band-separate COG fixture for local verification, generated with rasterio
 examples/cog-basic/public/wv3-planar.tif
+
+# GeoZarr fixture for local verification, generated with
+# examples/cog-basic/scripts/make-geozarr.py
+examples/cog-basic/public/dem.zarr/
