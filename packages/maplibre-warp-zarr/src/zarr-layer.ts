@@ -91,9 +91,12 @@ export interface ZarrLayerProps extends PlanarRasterLayerProps {
 export class ZarrLayer extends PlanarRasterLayer {
   private readonly props: ZarrLayerProps;
   private node?: ZarrNode;
-  private levelInfo: ZarrLevelInfo[] = [];
-  private dimensionNames: string[] = [];
-  private bandCount = 0;
+  /** What `onZarrLoad` reports about the store, kept until the base calls. */
+  private storeInfo?: {
+    levels: ZarrLevelInfo[];
+    dimensionNames: string[];
+    bandCount: number;
+  };
 
   constructor(props: ZarrLayerProps) {
     super(props);
@@ -116,9 +119,7 @@ export class ZarrLayer extends PlanarRasterLayer {
   }): void {
     this.props.onZarrLoad?.(this.node!, {
       ...info,
-      levels: this.levelInfo,
-      dimensionNames: this.dimensionNames,
-      bandCount: this.bandCount,
+      ...this.storeInfo!,
     });
   }
 
@@ -146,6 +147,8 @@ export class ZarrLayer extends PlanarRasterLayer {
       variable,
       signal,
     });
+    // A node the caller opened comes back without a read in between, so the
+    // layer may have been removed since `openZarrNode` checked.
     if (signal.aborted) {
       return null;
     }
@@ -156,7 +159,11 @@ export class ZarrLayer extends PlanarRasterLayer {
     const attrs = metadata ?? { ...parent?.attrs, ...node.attrs };
     const meta = parseGeoZarr(attrs);
 
-    const arrays = await openLevels(node, meta);
+    // Independent reads: the levels' metadata and an EPSG lookup.
+    const [arrays, projection] = await Promise.all([
+      openLevels(node, meta, signal),
+      resolveCrs(meta.crs, this.props.epsgResolver ?? defaultEpsgResolver),
+    ]);
     if (signal.aborted) {
       return null;
     }
@@ -217,13 +224,6 @@ export class ZarrLayer extends PlanarRasterLayer {
       };
     });
 
-    const projection = await resolveCrs(
-      meta.crs,
-      this.props.epsgResolver ?? defaultEpsgResolver,
-    );
-    if (signal.aborted) {
-      return null;
-    }
     const fns = projectionFunctions(projection);
 
     const layout = layoutFromArray({
@@ -235,17 +235,17 @@ export class ZarrLayer extends PlanarRasterLayer {
     const descriptor = zarrToDescriptor(levels, fns);
     const tiles = createTileSource(levels, roles, dtype);
 
-    this.levelInfo = levels.map(
-      ({ path, width, height, tileWidth, tileHeight }) => ({
+    this.storeInfo = {
+      levels: levels.map(({ path, width, height, tileWidth, tileHeight }) => ({
         path,
         width,
         height,
         tileWidth,
         tileHeight,
-      }),
-    );
-    this.dimensionNames = dimensionNames;
-    this.bandCount = bandCount;
+      })),
+      dimensionNames,
+      bandCount,
+    };
     return { projection, descriptor, layout, tiles };
   }
 }
@@ -256,6 +256,7 @@ type AnyArray = zarr.Array<zarr.DataType, zarr.Readable>;
 async function openLevels(
   node: ZarrNode,
   meta: GeoZarrMetadata,
+  signal: AbortSignal,
 ): Promise<AnyArray[]> {
   return Promise.all(
     meta.levels.map(async (level, i): Promise<AnyArray> => {
@@ -272,7 +273,7 @@ async function openLevels(
           `level ${i} (${level.path}) needs a group to resolve from, but the node is an array`,
         );
       }
-      return zarr.open(node.resolve(level.path), { kind: "array" });
+      return zarr.open(node.resolve(level.path), { kind: "array", signal });
     }),
   );
 }

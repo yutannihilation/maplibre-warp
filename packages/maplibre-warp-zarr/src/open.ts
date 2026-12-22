@@ -24,9 +24,9 @@ function isNode(input: ZarrInput): input is ZarrNode {
 
 /**
  * Resolve the layer's `zarr` input to a node. Store and network errors
- * propagate as zarrita raises them. zarrita's `open` takes no signal, so
- * `signal` is checked before and after each read rather than cancelling
- * the request itself.
+ * propagate as zarrita raises them. `signal` cancels the metadata reads,
+ * except the consolidated-metadata probe, which takes none and is followed
+ * by a check instead.
  */
 export async function openZarrNode(
   input: ZarrInput,
@@ -51,7 +51,8 @@ export async function openZarrNode(
     const store = await zarr.withMaybeConsolidatedMetadata(
       new zarr.FetchStore(url),
     );
-    node = await zarr.open(zarr.root(store));
+    signal.throwIfAborted();
+    node = await zarr.open(zarr.root(store), { signal });
     signal.throwIfAborted();
   }
   if (variable === undefined) {
@@ -62,7 +63,7 @@ export async function openZarrNode(
       `\`variable\` ${JSON.stringify(variable)} needs a group to resolve from, but the store opened as an array`,
     );
   }
-  const child = await zarr.open(node.resolve(variable));
+  const child = await zarr.open(node.resolve(variable), { signal });
   signal.throwIfAborted();
   return { node: child, parent: node };
 }
