@@ -270,7 +270,7 @@ pnpm check       # biome lint + format
 pnpm dev         # the cog-basic example on :5173
 ```
 
-Requires Node ≥ 22 and pnpm 12 (pinned via `packageManager`).
+Requires Node 22.22.2+, 24.15+ or 26+ and pnpm 12 (pinned via `packageManager`).
 `maplibre-gl` ≥ 6.7 is a peer dependency; v5 is not supported.
 
 ## Attribution
