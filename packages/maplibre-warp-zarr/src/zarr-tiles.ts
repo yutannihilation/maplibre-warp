@@ -6,7 +6,9 @@
 import type {
   PlanarTile,
   PlanarTileSource,
+  RasterTypedArray,
 } from "@yutannihilation/maplibre-warp-raster";
+import { allocateLike } from "@yutannihilation/maplibre-warp-raster";
 import * as zarr from "zarrita";
 import type { DimensionRoles } from "./dimensions.js";
 import { toPlane } from "./zarr-layout.js";
@@ -33,6 +35,32 @@ function selectionFor(
     }
     return roles.pins.get(axis) ?? 0;
   });
+}
+
+/**
+ * One band of a decoded region as a row-major plane, starting at `offset`
+ * and stepping by the given strides. zarrita returns a region in the array's
+ * own memory order, which a v2 `order: "F"` or a v3 `transpose` codec makes
+ * something other than row-major.
+ */
+function gatherPlane(
+  data: RasterTypedArray,
+  offset: number,
+  rowStride: number,
+  colStride: number,
+  width: number,
+  height: number,
+): RasterTypedArray {
+  const plane = allocateLike(data, width * height);
+  let i = 0;
+  for (let row = 0; row < height; row++) {
+    let from = offset + row * rowStride;
+    for (let col = 0; col < width; col++) {
+      plane[i++] = data[from]!;
+      from += colStride;
+    }
+  }
+  return plane;
 }
 
 /**
@@ -70,7 +98,7 @@ export function createTileSource(
       const width = w.colEnd - w.colStart;
       const height = w.rowEnd - w.rowStart;
       const arr = level.array as zarr.Array<zarr.NumberDataType, zarr.Readable>;
-      const { data, shape } = await zarr.get(
+      const { data, shape, stride } = await zarr.get(
         arr,
         selectionFor(level, roles, w),
         {
@@ -88,11 +116,22 @@ export function createTileSource(
         );
       }
       const size = width * height;
+      const colStride = stride[stride.length - 1]!;
+      const rowStride = stride[stride.length - 2]!;
+      const bandStride = bandAxis === null ? size : stride[0]!;
+      const rowMajor =
+        colStride === 1 && rowStride === width && bandStride === size;
+      // Converted before it is split: zarrita's boolean array has no
+      // `subarray`.
+      const samples = toPlane(data, dtype);
       const planes: PlanarTile["planes"] = [];
       for (let b = 0; b < bandCount; b++) {
-        const slab =
-          bandAxis === null ? data : data.subarray(b * size, (b + 1) * size);
-        planes.push(toPlane(slab, dtype));
+        const start = b * bandStride;
+        planes.push(
+          rowMajor
+            ? samples.subarray(start, start + size)
+            : gatherPlane(samples, start, rowStride, colStride, width, height),
+        );
       }
       return { width, height, planes, mask: null };
     },
