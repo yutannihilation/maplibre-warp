@@ -181,6 +181,13 @@ function showDataset(dataset: Dataset): void {
 
   statusEl.textContent = `${dataset.note}\nopening ${dataset.zarr ? "store" : "COG"}…`;
 
+  if (dataset.fit === false) {
+    // Before the layer is added, so that it never selects tiles for the
+    // previous dataset's view: a single-level store has no overviews to
+    // fall back on when that view is zoomed far out.
+    map.jumpTo({ center: dataset.center, zoom: dataset.zoom });
+  }
+
   const started = performance.now();
   const common = {
     id: LAYER_ID,
