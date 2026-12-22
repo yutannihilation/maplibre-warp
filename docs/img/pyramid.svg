@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 322" width="760" height="322" role="img" aria-labelledby="t" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#1f2328">
+<title id="t">A COG pyramid is a stack of independent tile grids, not a quadtree</title>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#59636e"/></marker>
+<marker id="arrow-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ea580c"/></marker>
+<marker id="arrow-i" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1f2328"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="759" height="321" rx="8" fill="#ffffff" stroke="#d1d9e0"/>
+<rect x="40.0" y="92.0" width="200.0" height="138.5" fill="#eef1f4" stroke="#59636e" stroke-width="1" />
+<text x="140.0" y="165.2" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0,0</text>
+<rect x="40.0" y="92.0" width="200.0" height="138.5" fill="none" stroke="#1f2328" stroke-width="1.5" />
+<text x="140.0" y="52.0" text-anchor="middle" font-size="13" fill="#1f2328" font-weight="600" >z = 0 · overview</text>
+<text x="140.0" y="72.0" text-anchor="middle" font-size="11" fill="#59636e" font-weight="normal" >325 × 225 px · 1 × 1 tiles</text>
+<line x1="248.0" y1="161.2" x2="272.0" y2="161.2" stroke="#59636e" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="280.0" y="92.0" width="157.5" height="138.5" fill="#dbeafe" stroke="#59636e" stroke-width="1" />
+<text x="358.8" y="165.2" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0,0</text>
+<rect x="437.5" y="92.0" width="42.5" height="138.5" fill="#fed7aa" stroke="#59636e" stroke-width="1" />
+<text x="458.8" y="165.2" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1,0</text>
+<rect x="280.0" y="92.0" width="200.0" height="138.5" fill="none" stroke="#1f2328" stroke-width="1.5" />
+<text x="380.0" y="52.0" text-anchor="middle" font-size="13" fill="#1f2328" font-weight="600" >z = 1 · overview</text>
+<text x="380.0" y="72.0" text-anchor="middle" font-size="11" fill="#59636e" font-weight="normal" >650 × 450 px · 2 × 1 tiles</text>
+<line x1="488.0" y1="161.2" x2="512.0" y2="161.2" stroke="#59636e" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="520.0" y="92.0" width="78.8" height="78.8" fill="#dbeafe" stroke="#59636e" stroke-width="1" />
+<text x="559.4" y="135.4" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0,0</text>
+<rect x="520.0" y="170.8" width="78.8" height="59.7" fill="#dbeafe" stroke="#59636e" stroke-width="1" />
+<text x="559.4" y="204.6" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0,1</text>
+<rect x="598.8" y="92.0" width="78.8" height="78.8" fill="#dbeafe" stroke="#59636e" stroke-width="1" />
+<text x="638.2" y="135.4" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1,0</text>
+<rect x="598.8" y="170.8" width="78.8" height="59.7" fill="#dbeafe" stroke="#59636e" stroke-width="1" />
+<text x="638.2" y="204.6" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1,1</text>
+<rect x="677.5" y="92.0" width="42.5" height="78.8" fill="#fed7aa" stroke="#59636e" stroke-width="1" />
+<text x="698.8" y="135.4" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2,0</text>
+<rect x="677.5" y="170.8" width="42.5" height="59.7" fill="#fed7aa" stroke="#59636e" stroke-width="1" />
+<text x="698.8" y="204.6" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2,1</text>
+<rect x="520.0" y="92.0" width="200.0" height="138.5" fill="none" stroke="#1f2328" stroke-width="1.5" />
+<text x="620.0" y="52.0" text-anchor="middle" font-size="13" fill="#1f2328" font-weight="600" >z = 2 · full resolution</text>
+<text x="620.0" y="72.0" text-anchor="middle" font-size="11" fill="#59636e" font-weight="normal" >1300 × 900 px · 3 × 2 tiles</text>
+<text x="380.0" y="262.0" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="normal" >The same ground extent at three levels, each cut into 512 px tiles from its own top-left corner.</text>
+<text x="380.0" y="282.0" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="normal" >The levels are related only through CRS bounds, with no fixed four-to-one rule: tile 0,0 of z = 1</text>
+<text x="380.0" y="300.0" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="normal" >covers four tiles of z = 2 (blue), while tile 1,0 covers two (orange).</text>
+</svg>

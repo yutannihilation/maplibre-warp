@@ -15,6 +15,27 @@ the source-format boundary: `maplibre-warp-raster` knows nothing about
 GeoTIFF, `maplibre-warp-geotiff` knows nothing about MapLibre beyond the base
 class it extends.
 
+
+The whole path, with the section that covers each step:
+
+```mermaid
+flowchart LR
+  cog[("COG<br/>URL or buffer")]
+  open["Open the file:<br/>IFDs, CRS, levels<br/>(2.1)"]
+  select["Select tiles<br/>for the view<br/>(2.2)"]
+  subgraph cpu["CPU only, between frames"]
+    direction LR
+    decode["Fetch and decode<br/>into band planes<br/>(2.3)"]
+    mesh["Build the<br/>warp mesh<br/>(3.2)"]
+  end
+  subgraph gpu["GL, inside MapLibre's bracket"]
+    direction LR
+    upload["prerender: upload<br/>array texture and VAO<br/>(2.4, 2.5)"]
+    draw["render: projectTile<br/>and the module chain<br/>(3.3 to 3.5)"]
+  end
+  cog --> open --> select --> decode --> mesh --> upload --> draw
+```
+
 ## 1. The MapLibre side: `CustomLayerInterface`
 
 MapLibre lets you insert a layer that draws straight into the map's WebGL2
@@ -161,6 +182,36 @@ the last frame. Because MapLibre runs the offscreen pass before the
 translucent pass, a tile uploaded here is drawn by the `render` that follows
 in the same frame.
 
+
+One tile's arrival, from the end of its decode to its first draw:
+
+```mermaid
+sequenceDiagram
+  participant M as MapLibre
+  participant L as COGLayer
+  participant S as TileScheduler
+  participant W as loadTile (fetch, decode, mesh)
+  Note over L,W: Between frames: no GL
+  W-->>S: loadTile resolves with pixels and mesh arrays
+  Note over S: tile is decoded, queued for upload
+  S->>M: onNeedsRepaint: map.triggerRepaint()
+  rect rgba(128, 128, 128, 0.12)
+    Note over M,S: Offscreen pass
+    M->>L: prerender(gl, args)
+    L->>L: renderer.prepare(gl): layer-wide textures
+    L->>S: uploadPending()
+    Note over S: decoded tiles become loaded, up to the byte cap
+  end
+  rect rgba(128, 128, 128, 0.12)
+    Note over M,S: Translucent pass, same frame
+    M->>L: render(gl, args)
+    L->>S: update(viewport)
+    S->>W: start loads for selected tiles not yet requested
+    S-->>L: draw list, coarsest first
+    L->>L: drawTiles: one drawElements per tile
+  end
+```
+
 `render` does exactly the work the frame needs and no more:
 
 1. Map `args.shaderData.variantName` to `"mercator"` or `"globe"`; warn once
@@ -213,6 +264,9 @@ for the next `prerender`.
    that a COG pyramid is a stack of independent grids, not a quadtree; the
    traversal finds children by mapping a tile's CRS bounds into the next
    level's grid.
+
+
+   ![A 1300 × 900 px image and its two overviews, each cut into 512 px tiles: one tile, then 2 × 1, then 3 × 2. Tile 0,0 of the middle level covers four tiles of the full-resolution level and tile 1,0 covers two.](img/pyramid.svg)
 4. **Infer the render pipeline.** Alongside the CRS lookup, an imagery layer
    reads the primary IFD's `ExtraSamples` tag (`readExtraSamples`,
    `bands.ts`), which the library does not prefetch and which decides
@@ -261,6 +315,23 @@ and mesh arrays sit in the scheduler's pending-upload queue, it holds no GPU
 memory, it is stood in for exactly like a loading tile, and neither pruning
 nor eviction touches it.
 
+
+```mermaid
+stateDiagram-v2
+  [*] --> loading: selected, no entry yet
+  loading --> decoded: loadTile resolves
+  decoded --> loaded: upload in prerender
+  loading --> error: loadTile rejects
+  decoded --> error: upload throws
+  error --> loading: retry falls due while selected
+  loading --> [*]: pruned, load aborted
+  loaded --> [*]: evicted
+  error --> [*]: evicted
+```
+
+A tile that has used up its retries stays in `error`, still covered by its
+stand-ins, until it is evicted.
+
 ### 2.3 Fetching and decoding one tile
 
 `GeoTiffRenderer.loadTilePixels` → `fetchTilePixels` (`render-pipeline.ts`),
@@ -291,6 +362,9 @@ asynchronous and GL-free:
   Imagery goes without a halo: the same half-texel clamp is hard to see in
   a picture, as it was with hardware filtering, and a halo would cost up to
   eight extra fetches and decodes per tile.
+
+
+  ![A tile in a 3 × 3 neighbourhood, with the ring of neighbouring texels that touch it highlighted; that ring becomes a one-texel border around the tile's texture layer, and a sample near the edge takes two of its four taps from the border.](img/halo.svg)
 - The result, a `GeoTiffTilePixels`, is the planes, the content size, the
   halo width (0 for imagery) and an optional content-sized validity mask
   from the GeoTIFF's mask IFD. Every band of the file is kept, whichever are
@@ -360,6 +434,9 @@ Because the upload functions run inside MapLibre's bracket they simply set
 the three `UNPACK_*` pixel-store parameters and leave the texture bound on
 the current unit; nothing is read back or restored.
 
+
+![A pixel-interleaved decoded tile is split into one plane per band, and each plane fills one layer of a TEXTURE_2D_ARRAY; the mask goes to a separate R8 texture.](img/texture-array.svg)
+
 The mask, when present, becomes a separate `R8` `TEXTURE_2D`
 (`createTexture2D`) at the unpadded tile size with `NEAREST` filtering, so
 its edges never interpolate into a half-transparent fringe.
@@ -400,6 +477,9 @@ rasteriser interpolates the texture coordinate linearly across each triangle,
 which is exactly a piecewise-linear approximation of the inverse projection,
 evaluated per fragment at texture-sampling cost.
 
+
+![On the left a square tile in its own pixel grid, covered by a triangle mesh; on the right the same mesh with its vertices moved to their map positions, so the tile's checker pattern appears curved. One triangle is highlighted in both.](img/warp.svg)
+
 The approximation error is controlled by triangle density. Where the
 projection is nearly affine (most of a UTM tile at moderate latitude) a tile
 needs a handful of triangles; where it curves, more are added until the error
@@ -433,6 +513,9 @@ is below `maxError` (default 0.125 px). Two details:
 - The grid is `(width + 1) × (height + 1)`, because vertices sit on pixel
   **corners**. A mesh sized to the pixel count would stop one row short of the
   tile's far edge and leave gaps between neighbouring tiles.
+
+
+  ![Two neighbouring tiles of 4 × 3 pixels. With width × height vertices each mesh stops one pixel short of its right and bottom edges, leaving gaps; with one more vertex in each direction the meshes meet.](img/pixel-corners.svg)
 - The initial triangulation comes from
   `createInitialWebMercatorTriangulation`, fed the latitudes of the decoded
   tile's four corners. For a tile that crosses the ±85.05° Web Mercator limit
@@ -504,6 +587,33 @@ relative-to-centre, computed in `mercatorFrameUniforms`
   translation column is now small.
 - `O` is split high/low exactly like the vertices and uploaded as
   `u_origin_high` / `u_origin_low`.
+
+
+```mermaid
+flowchart TB
+  subgraph cpu["CPU, float64"]
+    direction TB
+    p["vertex position p<br/>(per tile, at load)"]
+    o["map centre O<br/>(per frame)"]
+    mm["mainMatrix<br/>(per frame)"]
+    sp["split: high = fround(p), low = p - high"]
+    so["split: high = fround(O), low = O - high"]
+    tr["mainMatrix · translate(O)"]
+    p --> sp
+    o --> so
+    o --> tr
+    mm --> tr
+  end
+  subgraph gl["GPU, float32"]
+    direction TB
+    rel["rel = (a_pos_high - u_origin_high)<br/>+ (a_pos_low - u_origin_low)"]
+    proj["gl_Position = projectTile(rel)"]
+    rel --> proj
+  end
+  sp -- "a_pos_high, a_pos_low" --> rel
+  so -- "u_origin_high, u_origin_low" --> rel
+  tr -- "u_projection_matrix, rounded to float32 last" --> proj
+```
 
 In the shader the high-half subtraction is exact by Sterbenz's lemma
 whenever the vertex is within a factor of two of the origin. The low-half
@@ -583,6 +693,33 @@ channel map and stretch, the contour fill and lines), which is what lets a
 re-style reach all tiles at once, either in place or by rebuilding their
 chains; the program cache compiles any new chain on demand.
 
+
+The two families of chain, with the optional modules dashed:
+
+```mermaid
+flowchart LR
+  subgraph imagery["Imagery"]
+    direction LR
+    bt["BandTexture<br/>seed: composes color"]
+    m1["MaskTexture<br/>if the file has a mask"]:::optional
+    lr["LinearRescale<br/>if a stretch applies"]:::optional
+    cc["BlackIsZero, WhiteIsZero,<br/>CMYKToRGB, CieLabToRGB<br/>or Colormap<br/>if not already RGB"]:::optional
+    bt --> m1 --> lr --> cc
+  end
+  subgraph contour["Contours"]
+    direction LR
+    vt["ValueTexture<br/>seed: value, valid,<br/>valueGradient"]
+    m2["MaskTexture<br/>if the file has a mask"]:::optional
+    fill["Isoband, ValueGradient<br/>or ClearColor<br/>writes color"]
+    cl["ContourLine<br/>if lines are styled"]:::optional
+    vt --> m2 --> fill --> cl
+  end
+  out["fragColor:<br/>premultiplied, times u_opacity"]
+  cc --> out
+  cl --> out
+  classDef optional stroke-dasharray: 5 4
+```
+
 ### 3.5 Programs and the draw loop
 
 `ProgramCache` (`shader/program.ts`) compiles one program per distinct
@@ -623,3 +760,6 @@ vertex data; the unit sphere is what MapLibre's globe prelude converts it into.
 `mercator.ts` holds the conversions. The Y flip between common space and
 MapLibre mercator is confined to `viewport-shim.ts` (frustum planes) and the
 mesh output, so the vendored traversal needed no coordinate rework.
+
+
+![The source CRS, EPSG:3857, MapLibre mercator and the unit sphere side by side, with common space below EPSG:3857, each drawn with its origin and axis directions and with Tokyo's coordinates: (15.55e6, 4.26e6) in EPSG:3857, (0.888, 0.394) in MapLibre mercator and (454.7, 310.4) in common space.](img/coordinate-spaces.svg)
