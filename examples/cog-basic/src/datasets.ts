@@ -169,6 +169,32 @@ export function contourOptions(
   };
 }
 
+/**
+ * The store is generated locally and gitignored, so the published build does
+ * not have it: listed under `pnpm dev` only.
+ */
+const DEM_ZARR: Dataset = {
+  id: "dem-zarr",
+  label: "USGS 3DEP window as GeoZarr (local, 3 levels, float32) → contours",
+  url: "/dem.zarr",
+  zarr: {},
+  center: [-121.76, 46.85],
+  zoom: 11,
+  note: "Zarr v3 pyramid written by scripts/make-geozarr.py: spatial + proj + multiscales conventions, zstd chunks of 256².",
+  contour: {
+    domain: [200, 4400],
+    bins: 23,
+    includeLower: true,
+    scheme: "turbo",
+    lines: {
+      width: 0.8,
+      color: "rgba(60, 40, 20, 0.7)",
+      majorEvery: 5,
+      majorWidth: 1.6,
+    },
+  },
+};
+
 export const DATASETS: Dataset[] = [
   {
     id: "swisstopo",
@@ -285,27 +311,7 @@ export const DATASETS: Dataset[] = [
       lines: false,
     },
   },
-  {
-    id: "dem-zarr",
-    label: "USGS 3DEP window as GeoZarr (local, 3 levels, float32) → contours",
-    url: "/dem.zarr",
-    zarr: {},
-    center: [-121.76, 46.85],
-    zoom: 11,
-    note: "Zarr v3 pyramid written by scripts/make-geozarr.py: spatial + proj + multiscales conventions, zstd chunks of 256².",
-    contour: {
-      domain: [200, 4400],
-      bins: 23,
-      includeLower: true,
-      scheme: "turbo",
-      lines: {
-        width: 0.8,
-        color: "rgba(60, 40, 20, 0.7)",
-        majorEvery: 5,
-        majorWidth: 1.6,
-      },
-    },
-  },
+  ...(import.meta.env.DEV ? [DEM_ZARR] : []),
   {
     id: "aef-mosaic",
     label:
