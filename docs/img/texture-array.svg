@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 352" width="760" height="352" role="img" aria-labelledby="t" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#1f2328">
+<title id="t">A decoded tile becomes one array-texture layer per band, plus an optional mask texture</title>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#59636e"/></marker>
+<marker id="arrow-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ea580c"/></marker>
+<marker id="arrow-i" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1f2328"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="759" height="351" rx="8" fill="#ffffff" stroke="#d1d9e0"/>
+<rect x="30.0" y="118.0" width="17.0" height="30.0" fill="#bfdbfe" stroke="#2563eb" stroke-width="0.8" />
+<text x="38.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >1</text>
+<rect x="47.0" y="118.0" width="17.0" height="30.0" fill="#bbf7d0" stroke="#15803d" stroke-width="0.8" />
+<text x="55.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >2</text>
+<rect x="64.0" y="118.0" width="17.0" height="30.0" fill="#fed7aa" stroke="#ea580c" stroke-width="0.8" />
+<text x="72.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >3</text>
+<rect x="81.0" y="118.0" width="17.0" height="30.0" fill="#e9d5ff" stroke="#7e22ce" stroke-width="0.8" />
+<text x="89.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >4</text>
+<rect x="98.0" y="118.0" width="17.0" height="30.0" fill="#bfdbfe" stroke="#2563eb" stroke-width="0.8" />
+<text x="106.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >1</text>
+<rect x="115.0" y="118.0" width="17.0" height="30.0" fill="#bbf7d0" stroke="#15803d" stroke-width="0.8" />
+<text x="123.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >2</text>
+<rect x="132.0" y="118.0" width="17.0" height="30.0" fill="#fed7aa" stroke="#ea580c" stroke-width="0.8" />
+<text x="140.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >3</text>
+<rect x="149.0" y="118.0" width="17.0" height="30.0" fill="#e9d5ff" stroke="#7e22ce" stroke-width="0.8" />
+<text x="157.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >4</text>
+<rect x="166.0" y="118.0" width="17.0" height="30.0" fill="#bfdbfe" stroke="#2563eb" stroke-width="0.8" />
+<text x="174.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >1</text>
+<rect x="183.0" y="118.0" width="17.0" height="30.0" fill="#bbf7d0" stroke="#15803d" stroke-width="0.8" />
+<text x="191.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >2</text>
+<rect x="200.0" y="118.0" width="17.0" height="30.0" fill="#fed7aa" stroke="#ea580c" stroke-width="0.8" />
+<text x="208.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >3</text>
+<rect x="217.0" y="118.0" width="17.0" height="30.0" fill="#e9d5ff" stroke="#7e22ce" stroke-width="0.8" />
+<text x="225.5" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >4</text>
+<text x="132.0" y="166.0" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" xml:space="preserve">pixel 0        pixel 1        pixel 2  …</text>
+<text x="132.0" y="40.0" text-anchor="middle" font-size="13" fill="#1f2328" font-weight="600" >Decoded tile</text>
+<text x="132.0" y="60.0" text-anchor="middle" font-size="11" fill="#59636e" font-weight="normal" >pixel-interleaved samples</text>
+<rect x="296.0" y="110.0" width="44.0" height="44.0" fill="#bfdbfe" stroke="#2563eb" stroke-width="1" />
+<text x="318.0" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >band 1</text>
+<rect x="348.0" y="110.0" width="44.0" height="44.0" fill="#bbf7d0" stroke="#15803d" stroke-width="1" />
+<text x="370.0" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >band 2</text>
+<rect x="400.0" y="110.0" width="44.0" height="44.0" fill="#fed7aa" stroke="#ea580c" stroke-width="1" />
+<text x="422.0" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >band 3</text>
+<rect x="452.0" y="110.0" width="44.0" height="44.0" fill="#e9d5ff" stroke="#7e22ce" stroke-width="1" />
+<text x="474.0" y="137.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >band 4</text>
+<text x="396.0" y="40.0" text-anchor="middle" font-size="13" fill="#1f2328" font-weight="600" >Band planes</text>
+<text x="396.0" y="60.0" text-anchor="middle" font-size="11" fill="#59636e" font-weight="normal" >one typed array per band</text>
+<line x1="244.0" y1="132.0" x2="284.0" y2="132.0" stroke="#59636e" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="265.0" y="100.0" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">planarTile</text>
+<polygon points="572.0,216.0 682.0,216.0 722.0,182.0 612.0,182.0" fill="#e9d5ff" stroke="#7e22ce" stroke-width="1" stroke-linejoin="round" fill-opacity="0.92"/>
+<polygon points="572.0,186.0 682.0,186.0 722.0,152.0 612.0,152.0" fill="#fed7aa" stroke="#ea580c" stroke-width="1" stroke-linejoin="round" fill-opacity="0.92"/>
+<polygon points="572.0,156.0 682.0,156.0 722.0,122.0 612.0,122.0" fill="#bbf7d0" stroke="#15803d" stroke-width="1" stroke-linejoin="round" fill-opacity="0.92"/>
+<polygon points="572.0,126.0 682.0,126.0 722.0,92.0 612.0,92.0" fill="#bfdbfe" stroke="#2563eb" stroke-width="1" stroke-linejoin="round" fill-opacity="0.92"/>
+<text x="647.0" y="122.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >layer 0</text>
+<text x="647.0" y="152.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >layer 1</text>
+<text x="647.0" y="182.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >layer 2</text>
+<text x="647.0" y="212.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >layer 3</text>
+<text x="647.0" y="40.0" text-anchor="middle" font-size="13" fill="#1f2328" font-weight="600" >TEXTURE_2D_ARRAY</text>
+<text x="647.0" y="60.0" text-anchor="middle" font-size="11" fill="#59636e" font-weight="normal" >one single-channel layer per band</text>
+<line x1="506.0" y1="132.0" x2="566.0" y2="132.0" stroke="#59636e" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="537.0" y="100.0" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">texSubImage3D</text>
+<text x="537.0" y="114.0" text-anchor="middle" font-size="10" fill="#59636e" font-weight="normal" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">per layer</text>
+<rect x="374.0" y="214.0" width="44.0" height="44.0" fill="#eef1f4" stroke="#59636e" stroke-width="1" />
+<text x="396.0" y="241.0" text-anchor="middle" font-size="10" fill="#1f2328" font-weight="normal" >mask</text>
+<text x="360.0" y="232.0" text-anchor="end" font-size="11" fill="#59636e" font-weight="normal" >from the mask IFD,</text>
+<text x="360.0" y="248.0" text-anchor="end" font-size="11" fill="#59636e" font-weight="normal" >when the file has one</text>
+<rect x="625.0" y="214.0" width="44.0" height="44.0" fill="#eef1f4" stroke="#59636e" stroke-width="1" />
+<text x="647.0" y="276.0" text-anchor="middle" font-size="11" fill="#59636e" font-weight="normal" >separate R8 TEXTURE_2D</text>
+<line x1="428.0" y1="236.0" x2="616.0" y2="236.0" stroke="#59636e" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="380.0" y="314.0" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="normal" >Every band of the file is uploaded, whichever are drawn: the shader picks layers by index,</text>
+<text x="380.0" y="332.0" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="normal" >so changing the composite or the contour band needs no reload.</text>
+</svg>
