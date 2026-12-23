@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Reprojecting COG rendering as a MapLibre GL JS custom layer",
-  "packageManager": "pnpm@12.3.4",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "build": "pnpm --recursive --filter=\"./packages/**\" build",
     "clean": "pnpm --recursive exec sh -c 'rm -rf dist *.tsbuildinfo'",
