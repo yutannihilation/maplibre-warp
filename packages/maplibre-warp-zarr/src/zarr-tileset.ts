@@ -24,8 +24,8 @@ export interface ZarrLevel {
 }
 
 /**
- * Build the descriptor from levels listed finest first (the store's
- * order): the traversal wants them coarsest first.
+ * Build the descriptor from levels listed finest first, as `parseGeoZarr`
+ * returns them: the traversal wants them coarsest first.
  */
 export function zarrToDescriptor(
   levels: readonly ZarrLevel[],

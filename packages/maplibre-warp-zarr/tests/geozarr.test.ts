@@ -58,7 +58,7 @@ describe("parseGeoZarr single resolution", () => {
     });
   });
 
-  it("matches axis labels case-insensitively, including lat/lon names", () => {
+  it("takes the first entry as Y and the second as X, whatever their names", () => {
     expect(
       parseGeoZarr({ ...aef, "spatial:dimensions": ["Y", "X"] }),
     ).toMatchObject({
@@ -68,14 +68,14 @@ describe("parseGeoZarr single resolution", () => {
     expect(
       parseGeoZarr({
         ...aef,
-        "spatial:dimensions": ["time", "latitude", "longitude"],
+        "spatial:dimensions": ["latitude", "longitude"],
       }),
     ).toMatchObject({ yName: "latitude", xName: "longitude" });
     expect(
-      parseGeoZarr({ ...aef, "spatial:dimensions": ["lat", "lon"] }),
+      parseGeoZarr({ ...aef, "spatial:dimensions": ["northing", "easting"] }),
     ).toMatchObject({
-      yName: "lat",
-      xName: "lon",
+      yName: "northing",
+      xName: "easting",
     });
   });
 
@@ -188,17 +188,15 @@ describe("parseGeoZarr validation", () => {
   it("rejects every malformed attribute with a RangeError naming it", () => {
     const { "spatial:dimensions": _d, ...noDims } = aef;
     expect(() => parseGeoZarr(noDims)).toThrow(/spatial:dimensions/);
-    expect(() =>
-      parseGeoZarr({ ...aef, "spatial:dimensions": ["y", "z"] }),
-    ).toThrow(/spatial:dimensions/);
+    expect(() => parseGeoZarr({ ...aef, "spatial:dimensions": ["y"] })).toThrow(
+      /spatial:dimensions/,
+    );
     expect(() =>
       parseGeoZarr({ ...aef, "spatial:dimensions": ["y", "x", "Y"] }),
     ).toThrow(/spatial:dimensions/);
     const { "proj:code": _c, ...noCrs } = aef;
     expect(() => parseGeoZarr(noCrs)).toThrow(/proj:/);
-    expect(() => parseGeoZarr({ ...aef, "proj:wkt2": "GEOGCRS[]" })).toThrow(
-      /proj:/,
-    );
+    expect(() => parseGeoZarr({ ...aef, "proj:wkt2": "" })).toThrow(/proj:/);
     expect(() => parseGeoZarr({ ...aef, "proj:code": "4326" })).toThrow(
       /proj:code/,
     );

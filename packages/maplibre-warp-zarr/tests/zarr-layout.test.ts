@@ -9,7 +9,6 @@ const info = (
   overrides: Partial<Parameters<typeof layoutFromArray>[0]> = {},
 ) => ({
   dtype: "float32" as const,
-  fillValue: null,
   attrs: {},
   bandCount: 1,
   ...overrides,
@@ -48,16 +47,16 @@ describe("layoutFromArray sample type", () => {
     }
   });
 
-  it("takes a finite fill value as nodata and nothing else", () => {
-    expect(layoutFromArray(info({ fillValue: -9999 })).nodata).toBe(-9999);
-    expect(layoutFromArray(info({ fillValue: 0 })).nodata).toBe(0);
-    expect(layoutFromArray(info({ fillValue: Number.NaN })).nodata).toBeNull();
-    expect(layoutFromArray(info({ fillValue: null })).nodata).toBeNull();
+  it("takes nodata from the option, then the CF attributes, and nothing else", () => {
+    const cf = (attrs: Record<string, unknown>) =>
+      layoutFromArray(info({ attrs })).nodata;
+    expect(cf({ _FillValue: -9999 })).toBe(-9999);
+    expect(cf({ _FillValue: 0 })).toBe(0);
+    expect(cf({ _FillValue: Number.NaN })).toBeNull();
+    expect(cf({})).toBeNull();
+    expect(cf({ missing_value: 1 })).toBe(1);
     expect(
-      layoutFromArray(info({ dtype: "bool", fillValue: true })).nodata,
-    ).toBe(1);
-    expect(
-      layoutFromArray(info({ dtype: "bool", fillValue: false })).nodata,
+      layoutFromArray(info({ attrs: { _FillValue: 1 }, nodata: 0 })).nodata,
     ).toBe(0);
   });
 

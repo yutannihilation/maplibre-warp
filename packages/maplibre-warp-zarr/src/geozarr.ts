@@ -44,58 +44,68 @@ export interface GeoZarrMetadata {
 
 type Attrs = Readonly<Record<string, unknown>>;
 
-const Y_LABELS = new Set(["y", "latitude", "lat"]);
-const X_LABELS = new Set(["x", "longitude", "lon"]);
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * `spatial:dimensions` is ordered by role, not recognised by name: the
+ * first entry is the Y dimension and the second the X dimension, whatever
+ * they are called.
+ */
 function parseDimensions(attrs: Attrs): { yName: string; xName: string } {
   const dims = attrs["spatial:dimensions"];
-  if (!Array.isArray(dims) || !dims.every((d) => typeof d === "string")) {
-    throw new RangeError("spatial:dimensions must be an array of strings");
-  }
-  const ys = dims.filter((d) => Y_LABELS.has(d.toLowerCase()));
-  const xs = dims.filter((d) => X_LABELS.has(d.toLowerCase()));
-  if (ys.length !== 1 || xs.length !== 1) {
+  if (
+    !Array.isArray(dims) ||
+    dims.length !== 2 ||
+    !dims.every((d) => typeof d === "string" && d.length > 0) ||
+    dims[0] === dims[1]
+  ) {
     throw new RangeError(
-      `spatial:dimensions must name exactly one Y axis (y, latitude, lat) and one X axis (x, longitude, lon), got ${JSON.stringify(dims)}`,
+      `spatial:dimensions must be two distinct dimension names, [Y, X], got ${JSON.stringify(dims)}`,
     );
   }
-  return { yName: ys[0]!, xName: xs[0]! };
+  return { yName: dims[0], xName: dims[1] };
 }
 
+/**
+ * The three `proj:*` properties are one CRS in different forms, and a store
+ * may carry more than one. WKT2 is read first, since the convention gives
+ * it precedence when they disagree and it needs no lookup; then PROJJSON,
+ * then the code. `null` counts as absent.
+ */
 function parseCrs(attrs: Attrs): GeoZarrCrs {
-  const present = ["proj:code", "proj:wkt2", "proj:projjson"].filter(
-    (key) => attrs[key] !== undefined,
-  );
-  if (present.length !== 1) {
-    throw new RangeError(
-      `exactly one of proj:code, proj:wkt2 or proj:projjson is required, got ${present.length === 0 ? "none" : present.join(", ")}`,
-    );
+  const given = (key: string): unknown => attrs[key] ?? undefined;
+  const wkt2 = given("proj:wkt2");
+  const projjson = given("proj:projjson");
+  const code = given("proj:code");
+  // Every form the store gives is checked, whichever one is then read.
+  if (wkt2 !== undefined && (typeof wkt2 !== "string" || wkt2.length === 0)) {
+    throw new RangeError("proj:wkt2 must be a non-empty string");
   }
-  const code = attrs["proj:code"];
-  if (code !== undefined) {
-    if (typeof code !== "string" || !/^[A-Z]+:[0-9]+$/.test(code)) {
-      throw new RangeError(
-        `proj:code must look like "EPSG:4326", got ${JSON.stringify(code)}`,
-      );
-    }
-    return { code };
-  }
-  const wkt2 = attrs["proj:wkt2"];
-  if (wkt2 !== undefined) {
-    if (typeof wkt2 !== "string" || wkt2.length === 0) {
-      throw new RangeError("proj:wkt2 must be a non-empty string");
-    }
-    return { wkt2 };
-  }
-  const projjson = attrs["proj:projjson"];
-  if (!isRecord(projjson)) {
+  if (projjson !== undefined && !isRecord(projjson)) {
     throw new RangeError("proj:projjson must be an object");
   }
-  return { projjson };
+  if (
+    code !== undefined &&
+    (typeof code !== "string" || !/^[A-Z]+:[0-9]+$/.test(code))
+  ) {
+    throw new RangeError(
+      `proj:code must look like "EPSG:4326", got ${JSON.stringify(code)}`,
+    );
+  }
+  if (wkt2 !== undefined) {
+    return { wkt2 };
+  }
+  if (projjson !== undefined) {
+    return { projjson };
+  }
+  if (code !== undefined) {
+    return { code };
+  }
+  throw new RangeError(
+    "one of proj:code, proj:wkt2 or proj:projjson is required, got none",
+  );
 }
 
 /** `spatial:transform` of `attrs`, or `undefined` when absent. */
@@ -151,6 +161,11 @@ function checkAsset(asset: unknown, index: number): string {
   return asset;
 }
 
+/** The area one pixel covers, in squared CRS units. */
+function pixelArea(t: Affine6): number {
+  return Math.abs(t[0] * t[4] - t[1] * t[3]);
+}
+
 function parseLevels(attrs: Attrs): GeoZarrLevel[] {
   const topTransform = parseTransform(attrs, "");
   const topShape = parseShape(attrs, "");
@@ -171,7 +186,7 @@ function parseLevels(attrs: Attrs): GeoZarrLevel[] {
   if (!Array.isArray(layout) || layout.length === 0) {
     throw new RangeError("multiscales.layout must be a non-empty array");
   }
-  return layout.map((item, index): GeoZarrLevel => {
+  const levels = layout.map((item, index): GeoZarrLevel => {
     if (!isRecord(item)) {
       throw new RangeError(
         `multiscales layout item ${index} must be an object`,
@@ -179,7 +194,7 @@ function parseLevels(attrs: Attrs): GeoZarrLevel[] {
     }
     const where = `of layout item ${index}`;
     const path = checkAsset(item.asset, index);
-    // The top-level values describe the finest level, which comes first.
+    // The first item listed may leave its values to the top level.
     const affine =
       parseTransform(item, where) ?? (index === 0 ? topTransform : undefined);
     if (!affine) {
@@ -196,15 +211,22 @@ function parseLevels(attrs: Attrs): GeoZarrLevel[] {
     }
     return { path, affine, ...shape };
   });
+  // The convention fixes no order for the layout, and the rest of the layer
+  // counts on finest first: sort by the area of one pixel. The sort is
+  // stable, so a store that is already in order keeps it.
+  return levels
+    .map((level) => ({ level, area: pixelArea(level.affine) }))
+    .sort((p, q) => p.area - q.area)
+    .map(({ level }) => level);
 }
 
 /**
  * Read the conventions out of a node's attributes.
  *
- * Levels are the `multiscales.layout` items in order, each with its own
- * `spatial:transform` and `spatial:shape`; the first item may take them
- * from the top level, which describes the finest level. Without
- * `multiscales` there is one level, the node itself.
+ * Levels are the `multiscales.layout` items, each with its own
+ * `spatial:transform` and `spatial:shape`, sorted finest first; the first
+ * item listed may take them from the top level. Without `multiscales`
+ * there is one level, the node itself.
  */
 export function parseGeoZarr(attrs: Attrs): GeoZarrMetadata {
   const transformType = attrs["spatial:transform_type"];

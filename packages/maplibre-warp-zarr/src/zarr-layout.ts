@@ -49,10 +49,13 @@ function sampleType(dtype: DataType): {
 
 export interface ArrayInfo {
   dtype: DataType;
-  /** zarrita's parsed `fill_value`. */
-  fillValue: unknown;
   attrs: Readonly<Record<string, unknown>>;
   bandCount: number;
+  /**
+   * The caller's nodata: a value, `null` for none, or `undefined` to read
+   * the array's CF attributes.
+   */
+  nodata?: number | null;
 }
 
 /** A finite number, repeated per band, or no entries. */
@@ -63,20 +66,44 @@ function perBand(value: unknown, bandCount: number): number[] {
 }
 
 /**
- * The layout of an array: the sample type from its dtype, nodata from a
- * finite fill value (a NaN fill needs none, the shader treats NaN taps as
- * nodata), CF `scale_factor`/`add_offset` for contours, no palette, and
- * band defaults by count alone since Zarr has no photometric tag.
+ * The value that marks missing samples, or `null`. The caller's choice
+ * wins; otherwise the CF `_FillValue` attribute, then `missing_value`.
+ *
+ * The array's `fill_value` is not read: it is what an unwritten chunk
+ * decodes to, every Zarr v3 array has one (0 unless the writer said
+ * otherwise), and taking it as nodata would discard real zeros. A store
+ * that does use it as a sentinel says so through the attribute or the
+ * caller's option. NaN needs neither, since the shader treats a NaN tap as
+ * missing.
+ */
+function resolveNodata(info: ArrayInfo): number | null {
+  if (info.nodata !== undefined) {
+    if (info.nodata !== null && !Number.isFinite(info.nodata)) {
+      throw new RangeError(
+        `nodata must be a finite number or null, got ${info.nodata}`,
+      );
+    }
+    return info.nodata;
+  }
+  for (const key of ["_FillValue", "missing_value"]) {
+    const value = info.attrs[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value;
+    }
+  }
+  return null;
+}
+
+/**
+ * The layout of an array: the sample type from its dtype, nodata as
+ * {@link resolveNodata} finds it, CF `scale_factor`/`add_offset` for
+ * contours, no palette, and band defaults by count alone since Zarr has no
+ * photometric tag.
  */
 export function layoutFromArray(info: ArrayInfo): SampleLayout {
   const { kind, bits } = sampleType(info.dtype);
   const { bandCount, attrs } = info;
-  let nodata: number | null = null;
-  if (typeof info.fillValue === "number" && Number.isFinite(info.fillValue)) {
-    nodata = info.fillValue;
-  } else if (typeof info.fillValue === "boolean") {
-    nodata = info.fillValue ? 1 : 0;
-  }
+  const nodata = resolveNodata(info);
   return {
     bandCount,
     bits,
