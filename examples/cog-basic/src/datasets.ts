@@ -81,6 +81,8 @@ export interface ImagerySpec {
 export interface ZarrSpec {
   variable?: string;
   selection?: Record<string, number>;
+  /** The store's sentinel for missing samples, when it has no CF attribute. */
+  nodata?: number;
 }
 
 export interface Dataset {
@@ -177,7 +179,8 @@ const DEM_ZARR: Dataset = {
   id: "dem-zarr",
   label: "USGS 3DEP window as GeoZarr (local, 3 levels, float32) → contours",
   url: "/dem.zarr",
-  zarr: {},
+  // The script writes the source's nodata as the arrays' fill value.
+  zarr: { nodata: -999999 },
   center: [-121.76, 46.85],
   zoom: 11,
   note: "Zarr v3 pyramid written by scripts/make-geozarr.py: spatial + proj + multiscales conventions, zstd chunks of 256².",
@@ -317,7 +320,7 @@ export const DATASETS: Dataset[] = [
     label:
       "AlphaEarth embeddings 2025 (GeoZarr, EPSG:4326, 64 × int8, sharded)",
     url: "https://s3.us-west-2.amazonaws.com/us-west-2.opendata.source.coop/tge-labs/aef-mosaic",
-    zarr: { variable: "embeddings", selection: { time: 8 } },
+    zarr: { variable: "embeddings", selection: { time: 8 }, nodata: -128 },
     fit: false,
     center: [139.7, 35.68],
     zoom: 11,

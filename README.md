@@ -243,8 +243,10 @@ new ZarrLayer({ id: "t2m", zarr: store, metadata: { "proj:code": "EPSG:4326", â€
 `zarr` may also be a zarrita `Group` or `Array` the application opened, for
 authentication, a custom `fetch` or range coalescing. The dtype decides the
 texture: 8/16/32-bit integers and float32 as they are, float64 and float16
-narrowed to float32, booleans as bytes; 64-bit integers and strings are refused. The
-array's `fill_value` is nodata and CF `scale_factor`/`add_offset` feed the
+narrowed to float32, booleans as bytes; 64-bit integers and strings are refused.
+Nodata is the array's CF `_FillValue` (or `missing_value`) attribute, or the
+`nodata` option; the Zarr `fill_value` is not taken as nodata, because every
+array has one and it is usually 0. CF `scale_factor`/`add_offset` feed the
 contour value. Without a photometric tag, one band draws as grey and three
 as RGB; anything else needs `bands`.
 
@@ -306,9 +308,9 @@ choice, are in [`docs/internals.md`](docs/internals.md).
 - **Single COG per layer.** No band compositing across files, no mosaics.
 - **GeoZarr, strictly.** `ZarrLayer` needs the conventions (or `metadata`):
   no `spatial_ref`/CF georeferencing, no node registration, no transposed
-  spatial axes, and every multiscale level must carry its own
-  `spatial:transform` and `spatial:shape` (relative `transform.scale` is not
-  derived). `selection` pins by integer index. A single-level store has no
+  spatial axes, and every multiscale level must be an array that carries its
+  own `spatial:transform` and `spatial:shape` (relative `transform.scale` is
+  not derived, and a pyramid whose levels are groups is refused). `selection` pins by integer index. A single-level store has no
   overviews, so start the map at a zoom where its chunks are a sensible
   number: the layer has no minimum zoom of its own.
 
