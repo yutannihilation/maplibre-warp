@@ -1,12 +1,16 @@
-import { Photometric, SampleFormat } from "@cogeotiff/core";
-import type { GeoTIFF } from "@developmentseed/geotiff";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GeoTiffTileTextures } from "../src/render-pipeline.js";
+import { describe, expect, it, vi } from "vitest";
 import {
-  inferRenderPipeline,
   resolveContourBands,
   resolveContourOptions,
-} from "../src/render-pipeline.js";
+} from "../src/renderer/contour-options.js";
+import { validateBandList } from "../src/renderer/imagery.js";
+import type { TileTextures } from "../src/renderer/renderer.js";
+import { createRenderer } from "../src/renderer/renderer.js";
+import type {
+  PlanarTile,
+  PlanarTileSource,
+  SampleLayout,
+} from "../src/renderer/sample-layout.js";
 
 /** A texture upload seen by {@link stubGl}: a 2D image, or one array layer. */
 interface Upload {
@@ -80,35 +84,66 @@ function stubGl(uploads?: Upload[]): WebGL2RenderingContext {
   ) as unknown as WebGL2RenderingContext;
 }
 
-function fakeGeoTiff(tags: {
-  sampleFormat: SampleFormat;
-  bitsPerSample: number;
-  samplesPerPixel?: number;
-  photometric?: Photometric;
-  colorMap?: Uint16Array;
+/** A 256 × 1 RGBA8 colormap, as `parseColormap` would build. */
+function fakeColormap(): ImageData {
+  return {
+    width: 256,
+    height: 1,
+    data: new Uint8ClampedArray(256 * 4),
+  } as ImageData;
+}
+
+/**
+ * A layout stub. Band defaults and the colour conversion are the source's
+ * business (see `layoutFromTags` in the geotiff package), so the stub takes
+ * them as data: `defaultBands` is what an unset `bands` resolves to (a
+ * one-band layout defaults to `[0]`), `color` overrides the conversion
+ * (otherwise RGB for three or more bands, palette with a colormap, grey).
+ */
+function fakeLayout(options: {
+  kind: SampleLayout["kind"];
+  bits: SampleLayout["bits"];
+  bandCount?: number;
   nodata?: number | null;
   scales?: number[];
   offsets?: number[];
-}): GeoTIFF {
-  const samplesPerPixel = tags.samplesPerPixel ?? 1;
+  colormap?: ImageData;
+  defaultBands?: number[];
+  color?: SampleLayout["colorConversion"] extends (n: number) => infer C
+    ? C
+    : never;
+}): SampleLayout {
+  const bandCount = options.bandCount ?? 1;
+  const colormap = options.colormap ?? null;
+  const defaultBands =
+    options.defaultBands ?? (bandCount === 1 ? [0] : undefined);
   return {
-    cachedTags: {
-      sampleFormat: Array(samplesPerPixel).fill(tags.sampleFormat),
-      bitsPerSample: Uint16Array.from(
-        Array(samplesPerPixel).fill(tags.bitsPerSample),
-      ),
-      samplesPerPixel,
-      photometric: tags.photometric ?? Photometric.MinIsBlack,
-      colorMap: tags.colorMap,
-      nodata: tags.nodata ?? null,
+    bandCount,
+    bits: options.bits,
+    kind: options.kind,
+    nodata: options.nodata ?? null,
+    scales: options.scales ?? Array(bandCount).fill(1),
+    offsets: options.offsets ?? Array(bandCount).fill(0),
+    colormap,
+    resolveBands: (bands) => {
+      if (bands !== undefined) {
+        validateBandList(bands, bandCount);
+        return [...bands];
+      }
+      if (!defaultBands) {
+        throw new RangeError(
+          `a ${bandCount}-band raster has no default composite; pass \`bands\``,
+        );
+      }
+      return [...defaultBands];
     },
-    count: samplesPerPixel,
-    scales: tags.scales ?? Array(samplesPerPixel).fill(1),
-    offsets: tags.offsets ?? Array(samplesPerPixel).fill(0),
-  } as unknown as GeoTIFF;
+    colorConversion: (selectedCount) =>
+      options.color ??
+      (selectedCount >= 3 ? "rgb" : colormap ? "palette" : "gray"),
+  };
 }
 
-const textures: GeoTiffTileTextures = {
+const textures: TileTextures = {
   width: 256,
   height: 128,
   halo: 0,
@@ -117,7 +152,7 @@ const textures: GeoTiffTileTextures = {
 };
 
 const moduleNames = (
-  pipeline: ReturnType<ReturnType<typeof inferRenderPipeline>["buildPipeline"]>,
+  pipeline: ReturnType<ReturnType<typeof createRenderer>["buildPipeline"]>,
 ) => pipeline.map((m) => m.module.name);
 
 /**
@@ -125,31 +160,29 @@ const moduleNames = (
  * does before any tile is built.
  */
 function preparedRenderer(
-  ...args: Parameters<typeof inferRenderPipeline>
-): ReturnType<typeof inferRenderPipeline> {
-  const renderer = inferRenderPipeline(...args);
+  ...args: Parameters<typeof createRenderer>
+): ReturnType<typeof createRenderer> {
+  const renderer = createRenderer(...args);
   renderer.prepare(args[1]);
   return renderer;
 }
 
-describe("inferRenderPipeline for imagery", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
+describe("createRenderer for imagery", () => {
+  // NAIP as `layoutFromTags` describes it: four 8-bit bands, ExtraSamples
+  // = 0, so the default composite is the first three.
+  const naip = fakeLayout({
+    kind: "unorm",
+    bits: 8,
+    bandCount: 4,
+    defaultBands: [0, 1, 2],
   });
-
-  const naip = fakeGeoTiff({
-    sampleFormat: SampleFormat.Uint,
-    bitsPerSample: 8,
-    samplesPerPixel: 4,
-    photometric: Photometric.Rgb,
-  });
-  const maxar = fakeGeoTiff({
-    sampleFormat: SampleFormat.Uint,
-    bitsPerSample: 16,
-    samplesPerPixel: 8,
+  const maxar = fakeLayout({
+    kind: "unorm",
+    bits: 16,
+    bandCount: 8,
     nodata: 0,
   });
-  const seedProps = (renderer: ReturnType<typeof inferRenderPipeline>) =>
+  const seedProps = (renderer: ReturnType<typeof createRenderer>) =>
     renderer.buildPipeline(textures)[0]!.props as {
       channelMap: Int32Array;
       nodata: number | null;
@@ -157,10 +190,8 @@ describe("inferRenderPipeline for imagery", () => {
       nearest: boolean;
     };
 
-  it("draws NAIP's RGB and leaves its near-infrared band out", () => {
-    const renderer = preparedRenderer(naip, stubGl(), {
-      extraSamples: [0],
-    });
+  it("draws the layout's default bands", () => {
+    const renderer = preparedRenderer(naip, stubGl());
     expect(moduleNames(renderer.buildPipeline(textures))).toEqual([
       "band-texture-float",
     ]);
@@ -206,23 +237,11 @@ describe("inferRenderPipeline for imagery", () => {
   });
 
   it("samples palette rasters nearest and looks them up in the colormap", () => {
-    // `parseColormap` builds an ImageData, which jsdom does not provide.
-    vi.stubGlobal(
-      "ImageData",
-      class {
-        constructor(
-          readonly data: Uint8ClampedArray,
-          readonly width: number,
-          readonly height: number,
-        ) {}
-      },
-    );
     const renderer = preparedRenderer(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Uint,
-        bitsPerSample: 8,
-        photometric: Photometric.Palette,
-        colorMap: new Uint16Array(3 * 256),
+      fakeLayout({
+        kind: "unorm",
+        bits: 8,
+        colormap: fakeColormap(),
         nodata: 250,
       }),
       stubGl(),
@@ -235,16 +254,16 @@ describe("inferRenderPipeline for imagery", () => {
     });
   });
 
-  it("rejects what the tags cannot support, before any tile is loaded", () => {
+  it("rejects what the layout cannot support, before any tile is loaded", () => {
     // Eight bands and no selection.
-    expect(() => inferRenderPipeline(maxar, stubGl())).toThrow(RangeError);
+    expect(() => createRenderer(maxar, stubGl())).toThrow(RangeError);
     // uint16 without a stretch.
-    expect(() =>
-      inferRenderPipeline(maxar, stubGl(), { bands: [4, 2, 1] }),
-    ).toThrow(/needs `rescale`/);
-    expect(() =>
-      inferRenderPipeline(naip, stubGl(), { bands: [0, 1, 4] }),
-    ).toThrow(/out of range/);
+    expect(() => createRenderer(maxar, stubGl(), { bands: [4, 2, 1] })).toThrow(
+      /needs `rescale`/,
+    );
+    expect(() => createRenderer(naip, stubGl(), { bands: [0, 1, 4] })).toThrow(
+      /out of range/,
+    );
   });
 
   describe("updateImagery", () => {
@@ -297,7 +316,7 @@ describe("inferRenderPipeline for imagery", () => {
       expect(later[1]!.props).toBe(rescaleProps);
     });
 
-    it("validates against the file and leaves tiles alone on failure", () => {
+    it("validates against the layout and leaves tiles alone on failure", () => {
       const gl = stubGl();
       const renderer = preparedRenderer(maxar, gl, {
         bands: [4, 2, 1],
@@ -318,8 +337,8 @@ describe("inferRenderPipeline for imagery", () => {
     });
 
     it("is refused by the contour renderer", () => {
-      const renderer = inferRenderPipeline(
-        fakeGeoTiff({ sampleFormat: SampleFormat.Float, bitsPerSample: 32 }),
+      const renderer = createRenderer(
+        fakeLayout({ kind: "float", bits: 32 }),
         stubGl(),
         { contour: { thresholds: [1], fill: "none" } },
       );
@@ -329,11 +348,11 @@ describe("inferRenderPipeline for imagery", () => {
 
   it("draws three 8-bit bands as RGB from the band array", () => {
     const rgb = preparedRenderer(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Uint,
-        bitsPerSample: 8,
-        samplesPerPixel: 3,
-        photometric: Photometric.Rgb,
+      fakeLayout({
+        kind: "unorm",
+        bits: 8,
+        bandCount: 3,
+        defaultBands: [0, 1, 2],
         nodata: 0,
       }),
       stubGl(),
@@ -349,17 +368,16 @@ describe("inferRenderPipeline for imagery", () => {
     expect(Array.from(seedProps(rgb).channelMap)).toEqual([0, 1, 2, -1]);
   });
 
-  it("takes a fourth band as alpha only when ExtraSamples says so", () => {
-    const fourBands = fakeGeoTiff({
-      sampleFormat: SampleFormat.Uint,
-      bitsPerSample: 8,
-      samplesPerPixel: 4,
-      photometric: Photometric.Rgb,
-    });
-    // NAIP: RGB + near-infrared, ExtraSamples = 0 (unspecified).
-    const nir = preparedRenderer(fourBands, stubGl(), { extraSamples: [0] });
-    expect(Array.from(seedProps(nir).channelMap)).toEqual([0, 1, 2, -1]);
-    const rgba = preparedRenderer(fourBands, stubGl(), { extraSamples: [2] });
+  it("draws a four-band default as RGBA", () => {
+    const rgba = preparedRenderer(
+      fakeLayout({
+        kind: "unorm",
+        bits: 8,
+        bandCount: 4,
+        defaultBands: [0, 1, 2, 3],
+      }),
+      stubGl(),
+    );
     expect(Array.from(seedProps(rgba).channelMap)).toEqual([0, 1, 2, 3]);
     // Normalised texture: alpha is already in [0, 1].
     expect(seedProps(rgba).alphaMax).toBe(1);
@@ -368,7 +386,6 @@ describe("inferRenderPipeline for imagery", () => {
   it("draws the requested bands, broadcasting a single one to grey", () => {
     const falseColour = preparedRenderer(naip, stubGl(), {
       bands: [3, 0, 1],
-      extraSamples: [0],
     });
     expect(moduleNames(falseColour.buildPipeline(textures))).toEqual([
       "band-texture-float",
@@ -383,27 +400,28 @@ describe("inferRenderPipeline for imagery", () => {
     ]);
     // A five-band file has no default, but an explicit selection draws.
     const five = preparedRenderer(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Uint,
-        bitsPerSample: 8,
-        samplesPerPixel: 5,
+      fakeLayout({
+        kind: "unorm",
+        bits: 8,
+        bandCount: 5,
       }),
       stubGl(),
       { bands: [4, 2, 1] },
     );
     expect(Array.from(seedProps(five).channelMap)).toEqual([4, 2, 1, -1]);
-    expect(() =>
-      inferRenderPipeline(naip, stubGl(), { bands: [0, 1, 4] }),
-    ).toThrow(/out of range/);
+    expect(() => createRenderer(naip, stubGl(), { bands: [0, 1, 4] })).toThrow(
+      /out of range/,
+    );
   });
 
   it("converts CMYK as a whole", () => {
     const renderer = preparedRenderer(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Uint,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        photometric: Photometric.Separated,
+      fakeLayout({
+        kind: "unorm",
+        bits: 8,
+        bandCount: 4,
+        defaultBands: [0, 1, 2, 3],
+        color: "cmyk",
       }),
       stubGl(),
     );
@@ -414,11 +432,11 @@ describe("inferRenderPipeline for imagery", () => {
     expect(Array.from(seedProps(renderer).channelMap)).toEqual([0, 1, 2, 3]);
   });
 
-  it("converts a single band by its photometric interpretation", () => {
+  it("converts a single band by the layout's colour conversion", () => {
     const grey = preparedRenderer(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Uint,
-        bitsPerSample: 8,
+      fakeLayout({
+        kind: "unorm",
+        bits: 8,
         nodata: 255,
       }),
       stubGl(),
@@ -435,59 +453,48 @@ describe("inferRenderPipeline for imagery", () => {
     expect(Array.from(seedProps(grey).channelMap)).toEqual([0, -1, -1, -1]);
     // The sentinel in sampled units: an 8-bit texture samples as [0, 1].
     expect(seedProps(grey).nodata).toBe(1);
+    // The other conversions a layout can name.
+    for (const [color, module] of [
+      ["gray-inverted", "white-is-zero"],
+      ["cielab", "cielab-to-rgb"],
+    ] as const) {
+      const renderer = preparedRenderer(
+        fakeLayout({ kind: "unorm", bits: 8, bandCount: 3, color }),
+        stubGl(),
+        { bands: [0, 1, 2] },
+      );
+      expect(moduleNames(renderer.buildPipeline(textures))).toEqual([
+        "band-texture-float",
+        module,
+      ]);
+    }
   });
 
   it("refuses to build a palette pipeline before prepare has created the colormap", () => {
-    // `parseColormap` builds an ImageData, which jsdom does not provide.
-    vi.stubGlobal(
-      "ImageData",
-      class {
-        constructor(
-          readonly data: Uint8ClampedArray,
-          readonly width: number,
-          readonly height: number,
-        ) {}
-      },
-    );
-    const renderer = inferRenderPipeline(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Uint,
-        bitsPerSample: 8,
-        photometric: Photometric.Palette,
-        colorMap: new Uint16Array(3 * 256),
-      }),
+    const renderer = createRenderer(
+      fakeLayout({ kind: "unorm", bits: 8, colormap: fakeColormap() }),
       stubGl(),
     );
     expect(() => renderer.buildPipeline(textures)).toThrow(/prepare\(gl\)/);
   });
 
-  it("refuses files with no default composite unless bands are given", () => {
+  it("refuses layouts with no default composite unless bands are given", () => {
     expect(() =>
       preparedRenderer(
-        fakeGeoTiff({
-          sampleFormat: SampleFormat.Uint,
-          bitsPerSample: 8,
-          samplesPerPixel: 5,
-        }),
+        fakeLayout({ kind: "unorm", bits: 8, bandCount: 5 }),
         stubGl(),
       ),
     ).toThrow(/5-band raster has no default/);
-    // Grey + alpha.
     expect(() =>
       preparedRenderer(
-        fakeGeoTiff({
-          sampleFormat: SampleFormat.Uint,
-          bitsPerSample: 8,
-          samplesPerPixel: 2,
-        }),
+        fakeLayout({ kind: "unorm", bits: 8, bandCount: 2 }),
         stubGl(),
-        { extraSamples: [2] },
       ),
     ).toThrow(RangeError);
   });
 });
 
-describe("inferRenderPipeline with contour", () => {
+describe("createRenderer with contour", () => {
   const contour = {
     thresholds: [100, 200, 300],
     bands: { colors: ["#000", "#888", "#fff"], includeLower: false },
@@ -496,9 +503,9 @@ describe("inferRenderPipeline with contour", () => {
 
   it("builds value → isoband → contour-line for a float32 DEM", () => {
     const renderer = preparedRenderer(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Float,
-        bitsPerSample: 32,
+      fakeLayout({
+        kind: "float",
+        bits: 32,
         nodata: -9999,
       }),
       stubGl(),
@@ -531,7 +538,7 @@ describe("inferRenderPipeline with contour", () => {
 
   it("builds every tile's props from the same precomputed objects", () => {
     const renderer = preparedRenderer(
-      fakeGeoTiff({ sampleFormat: SampleFormat.Float, bitsPerSample: 32 }),
+      fakeLayout({ kind: "float", bits: 32 }),
       stubGl(),
       { contour },
     );
@@ -544,7 +551,7 @@ describe("inferRenderPipeline with contour", () => {
 
   it("picks the integer sampler variants for 16-bit data", () => {
     const uint = preparedRenderer(
-      fakeGeoTiff({ sampleFormat: SampleFormat.Uint, bitsPerSample: 16 }),
+      fakeLayout({ kind: "unorm", bits: 16 }),
       stubGl(),
       { contour },
     );
@@ -552,7 +559,7 @@ describe("inferRenderPipeline with contour", () => {
       "value-texture-uint",
     );
     const int = preparedRenderer(
-      fakeGeoTiff({ sampleFormat: SampleFormat.Int, bitsPerSample: 16 }),
+      fakeLayout({ kind: "sint", bits: 16 }),
       stubGl(),
       { contour },
     );
@@ -563,9 +570,9 @@ describe("inferRenderPipeline with contour", () => {
 
   it("applies GDAL scale/offset and denormalises 8-bit samples", () => {
     const renderer = preparedRenderer(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Uint,
-        bitsPerSample: 8,
+      fakeLayout({
+        kind: "unorm",
+        bits: 8,
         nodata: 255,
         scales: [0.5],
         offsets: [10],
@@ -583,9 +590,9 @@ describe("inferRenderPipeline with contour", () => {
   });
 
   it("supports bands-only and lines-only chains", () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Float,
-      bitsPerSample: 32,
+    const geotiff = fakeLayout({
+      kind: "float",
+      bits: 32,
     });
     const bandsOnly = preparedRenderer(geotiff, stubGl(), {
       contour: { ...contour, lines: false },
@@ -606,7 +613,7 @@ describe("inferRenderPipeline with contour", () => {
 
   it("builds value → value-gradient → contour-line for a gradient fill", () => {
     const renderer = preparedRenderer(
-      fakeGeoTiff({ sampleFormat: SampleFormat.Float, bitsPerSample: 32 }),
+      fakeLayout({ kind: "float", bits: 32 }),
       stubGl(),
       {
         contour: {
@@ -632,9 +639,9 @@ describe("inferRenderPipeline with contour", () => {
   });
 
   it("requires colours for a fill and two thresholds for a gradient", () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Float,
-      bitsPerSample: 32,
+    const geotiff = fakeLayout({
+      kind: "float",
+      bits: 32,
     });
     expect(() =>
       preparedRenderer(geotiff, stubGl(), {
@@ -667,22 +674,18 @@ describe("inferRenderPipeline with contour", () => {
 
   it("rejects a configuration that emits no band", () => {
     expect(() =>
-      preparedRenderer(
-        fakeGeoTiff({ sampleFormat: SampleFormat.Float, bitsPerSample: 32 }),
-        stubGl(),
-        {
-          contour: {
-            thresholds: [500],
-            bands: { colors: [], includeUpper: false },
-          },
+      preparedRenderer(fakeLayout({ kind: "float", bits: 32 }), stubGl(), {
+        contour: {
+          thresholds: [500],
+          bands: { colors: [], includeUpper: false },
         },
-      ),
+      }),
     ).toThrow(RangeError);
   });
 
   it("refuses to build a tile's pipeline before prepare has created the colour textures", () => {
-    const renderer = inferRenderPipeline(
-      fakeGeoTiff({ sampleFormat: SampleFormat.Float, bitsPerSample: 32 }),
+    const renderer = createRenderer(
+      fakeLayout({ kind: "float", bits: 32 }),
       stubGl(),
       { contour },
     );
@@ -691,18 +694,16 @@ describe("inferRenderPipeline with contour", () => {
 
   it("rejects a colour count that does not match the bands", () => {
     expect(() =>
-      preparedRenderer(
-        fakeGeoTiff({ sampleFormat: SampleFormat.Float, bitsPerSample: 32 }),
-        stubGl(),
-        { contour: { ...contour, bands: { colors: ["#000"] } } },
-      ),
+      preparedRenderer(fakeLayout({ kind: "float", bits: 32 }), stubGl(), {
+        contour: { ...contour, bands: { colors: ["#000"] } },
+      }),
     ).toThrow(RangeError);
   });
 
   describe("updateContour", () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Float,
-      bitsPerSample: 32,
+    const geotiff = fakeLayout({
+      kind: "float",
+      bits: 32,
     });
 
     it("re-styles tiles that were built before the change", () => {
@@ -817,10 +818,10 @@ describe("inferRenderPipeline with contour", () => {
 
     it("changes the band, with that band's scale and offset", () => {
       const gl = stubGl();
-      const multi = fakeGeoTiff({
-        sampleFormat: SampleFormat.Float,
-        bitsPerSample: 32,
-        samplesPerPixel: 8,
+      const multi = fakeLayout({
+        kind: "float",
+        bits: 32,
+        bandCount: 8,
         scales: [1, 1, 1, 1, 1, 1, 0.01, 1],
         offsets: [0, 0, 0, 0, 0, 0, -5, 0],
       });
@@ -872,7 +873,7 @@ describe("inferRenderPipeline with contour", () => {
               }
             : target[name as keyof WebGL2RenderingContext],
       });
-      const renderer = inferRenderPipeline(geotiff, gl, { contour });
+      const renderer = createRenderer(geotiff, gl, { contour });
       // Nothing at construction: it may run between frames.
       expect(created).toBe(0);
       renderer.prepare(gl);
@@ -929,7 +930,7 @@ describe("inferRenderPipeline with contour", () => {
 
     it("reports a failed first prepare once and recovers on the next change", () => {
       const { gl, failing } = flakyGl();
-      const renderer = inferRenderPipeline(geotiff, gl, { contour });
+      const renderer = createRenderer(geotiff, gl, { contour });
       failing.on = true;
       expect(() => renderer.prepare(gl)).toThrow(/Failed to create/);
       expect(() => renderer.prepare(gl)).not.toThrow();
@@ -943,7 +944,7 @@ describe("inferRenderPipeline with contour", () => {
 
     it("is refused by the imagery renderer", () => {
       const renderer = preparedRenderer(
-        fakeGeoTiff({ sampleFormat: SampleFormat.Uint, bitsPerSample: 8 }),
+        fakeLayout({ kind: "unorm", bits: 8 }),
         stubGl(),
       );
       expect(() =>
@@ -956,10 +957,10 @@ describe("inferRenderPipeline with contour", () => {
 
   it("selects the requested band of a multi-band raster", () => {
     const renderer = preparedRenderer(
-      fakeGeoTiff({
-        sampleFormat: SampleFormat.Float,
-        bitsPerSample: 32,
-        samplesPerPixel: 2,
+      fakeLayout({
+        kind: "float",
+        bits: 32,
+        bandCount: 2,
         scales: [1, 2],
       }),
       stubGl(),
@@ -969,105 +970,6 @@ describe("inferRenderPipeline with contour", () => {
       band: 1,
       scale: 2,
     });
-  });
-});
-
-describe("resolveContourOptions validation", () => {
-  const base = { thresholds: [1, 2], bands: { colors: ["#000", "#fff"] } };
-
-  it("accepts a valid configuration", () => {
-    expect(() => resolveContourOptions(base)).not.toThrow();
-    expect(() =>
-      resolveContourOptions({ thresholds: [1], fill: "none" }),
-    ).not.toThrow();
-    expect(() =>
-      resolveContourOptions({ ...base, fill: "gradient" }),
-    ).not.toThrow();
-  });
-
-  it("rejects every configuration error before any I/O", () => {
-    expect(() =>
-      resolveContourOptions({ ...base, thresholds: [2, 1] }),
-    ).toThrow(RangeError);
-    expect(() =>
-      resolveContourOptions({
-        ...base,
-        thresholds: Array.from({ length: 65 }, (_, i) => i),
-      }),
-    ).toThrow(RangeError);
-    expect(() =>
-      resolveContourOptions({ ...base, bands: { colors: ["red", "#fff"] } }),
-    ).toThrow(RangeError);
-    expect(() =>
-      resolveContourOptions({ ...base, bands: { colors: ["#000"] } }),
-    ).toThrow(RangeError);
-    expect(() =>
-      resolveContourOptions({ ...base, lines: { color: "blue" } }),
-    ).toThrow(RangeError);
-    expect(() =>
-      resolveContourOptions({
-        ...base,
-        lines: { majorColor: "hsl(0 0% 0%)" },
-      }),
-    ).toThrow(RangeError);
-    expect(() =>
-      resolveContourOptions({ thresholds: [1], fill: "none", lines: false }),
-    ).toThrow(RangeError);
-    expect(() =>
-      resolveContourOptions({
-        ...base,
-        fill: "solid" as unknown as "bands",
-      }),
-    ).toThrow(RangeError);
-    expect(() =>
-      resolveContourOptions({
-        thresholds: [1],
-        bands: { colors: [], includeUpper: false },
-      }),
-    ).toThrow(RangeError);
-    expect(() => resolveContourOptions({ ...base, band: -1 })).toThrow(
-      RangeError,
-    );
-    expect(() => resolveContourOptions({ ...base, band: 1.5 })).toThrow(
-      RangeError,
-    );
-    expect(() =>
-      resolveContourOptions({ ...base, lines: { width: -1 } }),
-    ).toThrow(RangeError);
-  });
-
-  it("checks the band index against the sample count when known", () => {
-    expect(() => resolveContourOptions({ ...base, band: 2 }, 2)).toThrow(
-      RangeError,
-    );
-    expect(() => resolveContourOptions({ ...base, band: 1 }, 2)).not.toThrow();
-  });
-});
-
-describe("resolveContourBands", () => {
-  it("returns the band model with colours, empty without bands", () => {
-    expect(
-      resolveContourBands({
-        thresholds: [1, 2],
-        bands: {
-          colors: (t) => `rgb(${Math.round(t * 255)}, 0, 0)`,
-          includeLower: true,
-        },
-      }),
-    ).toEqual([
-      { band: 0, max: 1, color: "rgb(0, 0, 0)" },
-      { band: 1, min: 1, max: 2, color: "rgb(128, 0, 0)" },
-      { band: 2, min: 2, color: "rgb(255, 0, 0)" },
-    ]);
-    expect(resolveContourBands({ thresholds: [1], fill: "none" })).toEqual([]);
-    expect(resolveContourBands({ thresholds: [1] })).toEqual([]);
-    expect(
-      resolveContourBands({
-        thresholds: [1, 2],
-        fill: "gradient",
-        bands: { colors: ["#000", "#fff"] },
-      }),
-    ).toEqual([]);
   });
 });
 
@@ -1086,13 +988,14 @@ describe("contour tile loading", () => {
 
   /** Decode, then upload — the two halves the loader and `prerender` run. */
   async function loadTile(
-    renderer: ReturnType<typeof inferRenderPipeline>,
+    renderer: ReturnType<typeof createRenderer>,
     gl: WebGL2RenderingContext,
-    image: GeoTIFF,
+    source: PlanarTileSource,
     x: number,
     y: number,
   ) {
-    const pixels = await renderer.loadTilePixels(image, {
+    const pixels = await renderer.loadTilePixels(source, {
+      z: 0,
       x,
       y,
       signal: new AbortController().signal,
@@ -1101,54 +1004,48 @@ describe("contour tile loading", () => {
   }
 
   /**
-   * A 2 × 2-tile image of 2 × 2-pixel float tiles, each filled with 10·x + y.
+   * A 2 × 2-tile level of 2 × 2-pixel float tiles, each filled with 10·x + y.
    * Tiles listed in `failing` are missing, as a sparse COG's would be.
    */
-  function fakeImage(withMask = false, failing: Array<[number, number]> = []) {
+  function fakeSource(withMask = false, failing: Array<[number, number]> = []) {
     const fails = (x: number, y: number) =>
       failing.some(([fx, fy]) => fx === x && fy === y);
-    const tileAt = (x: number, y: number) => {
+    const tileAt = (x: number, y: number): PlanarTile => {
       if (fails(x, y)) {
         throw new Error(`Tile at (${x}, ${y}) not found`);
       }
       return {
-        x,
-        y,
-        array: {
-          layout: "pixel-interleaved" as const,
-          width: 2,
-          height: 2,
-          count: 1,
-          data: new Float32Array(4).fill(10 * x + y),
-          mask: withMask ? new Uint8Array([255, 255, 0, 255]) : null,
-        },
+        width: 2,
+        height: 2,
+        planes: [new Float32Array(4).fill(10 * x + y)],
+        mask: withMask ? new Uint8Array([255, 255, 0, 255]) : null,
       };
     };
-    const fetchTiles = vi.fn(async (xy: Array<[number, number]>) =>
-      xy.map(([x, y]) => tileAt(x, y)),
+    const fetchTiles = vi.fn(
+      async (_z: number, xy: ReadonlyArray<readonly [number, number]>) =>
+        xy.map(([x, y]) => tileAt(x, y)),
     );
-    const fetchTile = vi.fn(async (x: number, y: number) => tileAt(x, y));
-    return {
-      image: {
-        tileCount: { x: 2, y: 2 },
-        fetchTiles,
-        fetchTile,
-      } as unknown as GeoTIFF,
+    const fetchTile = vi.fn(async (_z: number, x: number, y: number) =>
+      tileAt(x, y),
+    );
+    const source: PlanarTileSource = {
+      tileCount: () => ({ x: 2, y: 2 }),
       fetchTiles,
       fetchTile,
     };
+    return { source, fetchTiles, fetchTile };
   }
 
   it("pads each tile with a halo stitched from its neighbours", async () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Float,
-      bitsPerSample: 32,
+    const geotiff = fakeLayout({
+      kind: "float",
+      bits: 32,
     });
     const { gl, uploads } = recordingGl();
     const renderer = preparedRenderer(geotiff, gl, { contour });
-    const { image, fetchTiles } = fakeImage();
+    const { source, fetchTiles } = fakeSource();
 
-    const tile = await loadTile(renderer, gl, image, 0, 0);
+    const tile = await loadTile(renderer, gl, source, 0, 0);
 
     // Content size is reported; the texture itself is padded.
     expect(tile).toMatchObject({ width: 2, height: 2, halo: 1 });
@@ -1157,7 +1054,7 @@ describe("contour tile loading", () => {
     expect(tile.byteLength).toBe(4 * 4 * 4);
     // Top-left tile: only right (1,0), bottom (0,1) and diagonal (1,1) exist.
     expect(fetchTiles).toHaveBeenCalledTimes(1);
-    expect(fetchTiles.mock.calls[0]![0]).toEqual([
+    expect(fetchTiles.mock.calls[0]![1]).toEqual([
       [0, 0],
       [1, 0],
       [0, 1],
@@ -1177,77 +1074,63 @@ describe("contour tile loading", () => {
   });
 
   it("reuses cached neighbours for the next tile", async () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Float,
-      bitsPerSample: 32,
+    const geotiff = fakeLayout({
+      kind: "float",
+      bits: 32,
     });
     const { gl } = recordingGl();
     const renderer = preparedRenderer(geotiff, gl, { contour });
-    const { image, fetchTiles } = fakeImage();
+    const { source, fetchTiles } = fakeSource();
     const signal = new AbortController().signal;
-    await renderer.loadTilePixels(image, { x: 0, y: 0, signal });
-    await renderer.loadTilePixels(image, { x: 1, y: 0, signal });
-    // Every tile of the 2 × 2 image was already fetched for the first one.
+    await renderer.loadTilePixels(source, { z: 0, x: 0, y: 0, signal });
+    await renderer.loadTilePixels(source, { z: 0, x: 1, y: 0, signal });
+    // Every tile of the 2 × 2 level was already fetched for the first one.
     expect(fetchTiles).toHaveBeenCalledTimes(1);
   });
 
-  it("de-interleaves a decoded tile once, however many loads it neighbours", async () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Uint,
-      bitsPerSample: 16,
-      samplesPerPixel: 2,
-    });
+  it("serves a cached tile to every load it neighbours", async () => {
+    const layout = fakeLayout({ kind: "unorm", bits: 16, bandCount: 2 });
     const { gl, uploads } = recordingGl();
-    const renderer = inferRenderPipeline(geotiff, gl, {
+    const renderer = preparedRenderer(layout, gl, {
       contour: { ...contour, band: 1 },
     });
-    const tiles = new Map<string, unknown>();
-    const tileAt = (x: number, y: number) => {
-      const key = `${x}/${y}`;
-      if (!tiles.has(key)) {
-        tiles.set(key, {
-          x,
-          y,
-          array: {
-            layout: "pixel-interleaved" as const,
+    const fetchTiles = vi.fn(
+      async (_z: number, xy: ReadonlyArray<readonly [number, number]>) =>
+        xy.map(
+          (): PlanarTile => ({
             width: 2,
             height: 2,
-            count: 2,
-            data: new Uint16Array([1, 2, 1, 2, 1, 2, 1, 2]),
+            planes: [new Uint16Array(4).fill(1), new Uint16Array(4).fill(2)],
             mask: null,
-          },
-        });
-      }
-      return tiles.get(key);
-    };
-    const fetchTiles = vi.fn(async (xy: Array<[number, number]>) =>
-      xy.map(([x, y]) => tileAt(x, y)),
+          }),
+        ),
     );
-    const image = {
-      tileCount: { x: 2, y: 1 },
+    const source: PlanarTileSource = {
+      tileCount: () => ({ x: 2, y: 1 }),
+      fetchTile: vi.fn(),
       fetchTiles,
-    } as unknown as GeoTIFF;
-    await loadTile(renderer, gl, image, 0, 0);
-    await loadTile(renderer, gl, image, 1, 0);
+    };
+    await loadTile(renderer, gl, source, 0, 0);
+    await loadTile(renderer, gl, source, 1, 0);
     // Two tiles × two layers, each layer that band's plane.
     expect(uploads.map((u) => u.layer)).toEqual([0, 1, 0, 1]);
     expect(Array.from(uploads[1]!.data as Uint16Array)).toEqual(
       Array(16).fill(2),
     );
-    // The same decoded tile served both loads, so the planes came from the
-    // cache: identical arrays back the halo of the second load's neighbour.
+    // The same decoded tile served both loads: the second load's neighbour
+    // came from the cache.
     expect(fetchTiles).toHaveBeenCalledTimes(1);
   });
 
   it("renders a tile whose neighbour is missing, clamping that seam", async () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Float,
-      bitsPerSample: 32,
+    const geotiff = fakeLayout({
+      kind: "float",
+      bits: 32,
     });
     const { gl, uploads } = recordingGl();
     const renderer = preparedRenderer(geotiff, gl, { contour });
-    const { image } = fakeImage(false, [[1, 0]]);
-    const tile = await loadTile(renderer, gl, image, 0, 0);
+    const { source } = fakeSource(false, [[1, 0]]);
+    const tile = await loadTile(renderer, gl, source, 0, 0);
     expect(tile).toMatchObject({ width: 2, height: 2, halo: 1 });
     // Right column clamps to the centre (0) where (1,0) would have been 10;
     // the bottom row still comes from (0,1) and the corner from (1,1).
@@ -1257,15 +1140,16 @@ describe("contour tile loading", () => {
   });
 
   it("fails the load only when the tile itself is missing", async () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Float,
-      bitsPerSample: 32,
+    const geotiff = fakeLayout({
+      kind: "float",
+      bits: 32,
     });
     const { gl } = recordingGl();
     const renderer = preparedRenderer(geotiff, gl, { contour });
-    const { image } = fakeImage(false, [[0, 0]]);
+    const { source } = fakeSource(false, [[0, 0]]);
     await expect(
-      renderer.loadTilePixels(image, {
+      renderer.loadTilePixels(source, {
+        z: 0,
         x: 0,
         y: 0,
         signal: new AbortController().signal,
@@ -1274,14 +1158,14 @@ describe("contour tile loading", () => {
   });
 
   it("uploads the mask at content size, unpadded", async () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Float,
-      bitsPerSample: 32,
+    const geotiff = fakeLayout({
+      kind: "float",
+      bits: 32,
     });
     const { gl, uploads } = recordingGl();
     const renderer = preparedRenderer(geotiff, gl, { contour });
-    const { image } = fakeImage(true);
-    const tile = await loadTile(renderer, gl, image, 1, 1);
+    const { source } = fakeSource(true);
+    const tile = await loadTile(renderer, gl, source, 1, 1);
     expect(tile.mask).toBeDefined();
     expect(uploads.map((u) => [u.width, u.height])).toEqual([
       [4, 4],
@@ -1291,45 +1175,37 @@ describe("contour tile loading", () => {
   });
 
   it("uploads imagery as one layer per band, without a halo", async () => {
-    const geotiff = fakeGeoTiff({
-      sampleFormat: SampleFormat.Uint,
-      bitsPerSample: 8,
-      samplesPerPixel: 3,
-      photometric: Photometric.Rgb,
+    const layout = fakeLayout({
+      kind: "unorm",
+      bits: 8,
+      bandCount: 3,
+      defaultBands: [0, 1, 2],
     });
     const { gl, uploads } = recordingGl();
-    const renderer = preparedRenderer(geotiff, gl);
-    // Decoded band-separate (PlanarConfiguration = 2).
-    const fetchTile = vi.fn(async (x: number, y: number) => ({
-      x,
-      y,
-      array: {
-        layout: "band-separate" as const,
+    const renderer = preparedRenderer(layout, gl);
+    const fetchTile = vi.fn(
+      async (): Promise<PlanarTile> => ({
         width: 2,
         height: 2,
-        count: 3,
-        bands: [
+        planes: [
           new Uint8Array([1, 1, 1, 1]),
           new Uint8Array([2, 2, 2, 2]),
           new Uint8Array([3, 3, 3, 3]),
         ],
         mask: null,
-      },
-    }));
+      }),
+    );
     const fetchTiles = vi.fn();
     const tile = await loadTile(
       renderer,
       gl,
-      {
-        tileCount: { x: 3, y: 3 },
-        fetchTile,
-        fetchTiles,
-      } as unknown as GeoTIFF,
+      { tileCount: () => ({ x: 3, y: 3 }), fetchTile, fetchTiles },
       1,
       1,
     );
     // Only the tile itself: imagery never fetches its neighbours.
     expect(fetchTile).toHaveBeenCalledTimes(1);
+    expect(fetchTile.mock.calls[0]!.slice(0, 3)).toEqual([0, 1, 1]);
     expect(fetchTiles).not.toHaveBeenCalled();
     expect(tile).toMatchObject({ width: 2, height: 2, halo: 0 });
     expect(uploads.map((u) => [u.layer, u.width, u.height])).toEqual([

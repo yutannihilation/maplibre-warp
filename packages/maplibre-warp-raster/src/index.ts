@@ -33,6 +33,87 @@ export {
   UnrecoverableSourceError,
 } from "./raster-custom-layer.js";
 export type {
+  ContourBandOptions,
+  ContourBandWithColor,
+  ContourFill,
+  ContourGradient,
+  ContourLineOptions,
+  ContourRenderOptions,
+  ResolvedContourOptions,
+} from "./renderer/contour-options.js";
+export {
+  resolveContourBands,
+  resolveContourOptions,
+} from "./renderer/contour-options.js";
+export type {
+  Neighbour,
+  NeighbourGrid,
+  NeighbourOffset,
+  Stitchable,
+} from "./renderer/halo.js";
+export {
+  HALO,
+  NEIGHBOUR_OFFSETS,
+  neighbourCoordinates,
+  neighbourIndex,
+  stitchHalo,
+} from "./renderer/halo.js";
+export type {
+  ImageryRenderOptions,
+  Rescale,
+  RescalePair,
+  RescaleTags,
+  ResolvedImagery,
+  ResolvedRescale,
+  SampleTags,
+} from "./renderer/imagery.js";
+export {
+  channelMap,
+  resolveImageryOptions,
+  resolveRescale,
+  sampleTypeMax,
+  validateBandIndex,
+  validateBandList,
+  validateImageryOptions,
+  validateRescale,
+} from "./renderer/imagery.js";
+export type {
+  RendererOptions,
+  TilePixels,
+  TileRenderer,
+  TileTextures,
+} from "./renderer/renderer.js";
+export { createRenderer } from "./renderer/renderer.js";
+export type {
+  BitWidth,
+  ColorConversion,
+  PlanarTile,
+  PlanarTileSource,
+  SampleLayout,
+  ScalarKind,
+} from "./renderer/sample-layout.js";
+export { denormOf } from "./renderer/sample-layout.js";
+export type {
+  ChannelCount,
+  CreateTextureArrayOptions,
+  CreateTextureOptions,
+  GLTextureFormat,
+  SamplerKind,
+} from "./renderer/texture.js";
+export {
+  createColormapTexture,
+  createTexture2D,
+  createTextureArray,
+  inferTextureFormat,
+} from "./renderer/texture.js";
+export {
+  DEFAULT_TILE_CACHE_BYTES,
+  DecodedTileCache,
+  tileByteLength,
+} from "./renderer/tile-cache.js";
+export type { RasterTypedArray } from "./renderer/typed-array.js";
+export { abortError, allocateLike, toGlView } from "./renderer/typed-array.js";
+export type {
   ModuleBindings,
   RasterModuleInstance,
   RasterShaderModule,

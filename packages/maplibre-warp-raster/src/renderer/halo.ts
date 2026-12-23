@@ -10,8 +10,8 @@
  * Everything here is pure: fetching is the caller's business.
  */
 
-import type { RasterTypedArray } from "@developmentseed/geotiff";
-import { allocateLike } from "./geotiff-utils.js";
+import type { RasterTypedArray } from "./typed-array.js";
+import { allocateLike } from "./typed-array.js";
 
 /**
  * Width of the halo in texels on each side. Not a tunable: {@link stitchHalo}

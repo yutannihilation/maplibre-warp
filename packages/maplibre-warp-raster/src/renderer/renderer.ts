@@ -1,72 +1,45 @@
 /**
- * Infer a render pipeline from a GeoTIFF's tags.
+ * From a source's tiles to GPU textures and a shader module chain.
  *
  * Decision logic ported from @developmentseed/deck.gl-raster (MIT, Development
  * Seed): `packages/deck.gl-geotiff/src/geotiff/render-pipeline.ts`. The
  * differences: textures are raw WebGL2 objects rather than luma.gl `Texture`s;
  * every band of a tile is uploaded as one layer of a `TEXTURE_2D_ARRAY`, so
  * which bands are drawn is a uniform (`bands`, or the contour `band`) that
- * can change without reloading; and any sample type in the texture table is
- * accepted, read with an exactly typed sampler.
+ * can change without reloading; any sample type in the texture table is
+ * accepted, read with an exactly typed sampler; and the source is described
+ * by a {@link SampleLayout} and read through a {@link PlanarTileSource}, so
+ * nothing here knows the file format.
  */
 
-import { Photometric, SampleFormat } from "@cogeotiff/core";
-import type {
-  DecoderPool,
-  GeoTIFF,
-  Overview,
-  RasterTypedArray,
-  Tile,
-} from "@developmentseed/geotiff";
-import { parseColormap } from "@developmentseed/geotiff";
-import type {
-  RasterModuleInstance,
-  RenderPipeline,
-} from "@yutannihilation/maplibre-warp-raster";
 import type {
   BandColorImage,
-  BandColors,
-  ContourBand,
   ContourLineProps,
   IsobandProps,
   LinearRescaleProps,
-  PackedThresholds,
   ValueGradientProps,
-} from "@yutannihilation/maplibre-warp-raster/gpu-modules";
+} from "../gpu-modules/index.js";
 import {
   BandTexture,
   BlackIsZero,
-  bandColorImage,
-  bandsFromThresholds,
   CieLabToRGB,
   ClearColor,
   CMYKToRGB,
   Colormap,
   ContourLine,
-  colorToVec4,
-  gradientColorImage,
   Isoband,
   LinearRescale,
   MaskTexture,
-  packThresholds,
-  resolveBandColors,
-  resolveGradientStops,
   ValueGradient,
   ValueTexture,
   WhiteIsZero,
-} from "@yutannihilation/maplibre-warp-raster/gpu-modules";
-
+} from "../gpu-modules/index.js";
+import type { RasterModuleInstance, RenderPipeline } from "../shader/module.js";
 import type {
-  ColorConversion,
-  ImageryRenderOptions,
-  ResolvedImagery,
-} from "./bands.js";
-import {
-  resolveImageryOptions,
-  sampleTypeMax,
-  validateBandIndex,
-} from "./bands.js";
-import { bandPlanes, toGlView } from "./geotiff-utils.js";
+  ContourRenderOptions,
+  ResolvedContourOptions,
+} from "./contour-options.js";
+import { resolveContourOptions } from "./contour-options.js";
 import type { Stitchable } from "./halo.js";
 import {
   HALO,
@@ -74,6 +47,18 @@ import {
   neighbourIndex,
   stitchHalo,
 } from "./halo.js";
+import type {
+  ColorConversion,
+  ImageryRenderOptions,
+  ResolvedImagery,
+} from "./imagery.js";
+import { resolveImageryOptions, sampleTypeMax } from "./imagery.js";
+import type {
+  PlanarTile,
+  PlanarTileSource,
+  SampleLayout,
+} from "./sample-layout.js";
+import { denormOf } from "./sample-layout.js";
 import type { GLTextureFormat } from "./texture.js";
 import {
   createColormapTexture,
@@ -82,9 +67,11 @@ import {
   inferTextureFormat,
 } from "./texture.js";
 import { DecodedTileCache } from "./tile-cache.js";
+import type { RasterTypedArray } from "./typed-array.js";
+import { toGlView } from "./typed-array.js";
 
 /** GPU textures for a single decoded tile. */
-export interface GeoTiffTileTextures {
+export interface TileTextures {
   /** Content width in texels, excluding any halo. */
   width: number;
   /** Content height in texels, excluding any halo. */
@@ -95,7 +82,7 @@ export interface GeoTiffTileTextures {
    * padded.
    */
   halo: number;
-  /** A `TEXTURE_2D_ARRAY`, one single-channel layer per band of the file. */
+  /** A `TEXTURE_2D_ARRAY`, one single-channel layer per band of the source. */
   texture: WebGLTexture;
   mask?: WebGLTexture;
   /** GPU bytes held by these textures. */
@@ -104,11 +91,11 @@ export interface GeoTiffTileTextures {
 
 /**
  * One tile's decoded pixels, ready for upload. The CPU-side half of a tile:
- * produced between frames by {@link GeoTiffRenderer.loadTilePixels}, turned
- * into {@link GeoTiffTileTextures} inside MapLibre's GL bracket by
- * {@link GeoTiffRenderer.uploadTileTextures}.
+ * produced between frames by {@link TileRenderer.loadTilePixels}, turned
+ * into {@link TileTextures} inside MapLibre's GL bracket by
+ * {@link TileRenderer.uploadTileTextures}.
  */
-export interface GeoTiffTilePixels {
+export interface TilePixels {
   /** One `(width + 2·halo) × (height + 2·halo)` plane per band. */
   planes: RasterTypedArray[];
   /** Content size in texels, excluding the halo. */
@@ -120,222 +107,7 @@ export interface GeoTiffTilePixels {
 }
 
 /**
- * Colour configuration for the fill of {@link ContourRenderOptions}, shared
- * by the `"bands"` and `"gradient"` fills.
- */
-export interface ContourBandOptions {
-  /**
-   * For `"bands"`: one CSS colour per emitted band, or an interpolator over
-   * `[0, 1]` called once per band. For `"gradient"`: the ramp's stops, at
-   * least two, evenly spaced, or an interpolator sampled along the ramp.
-   */
-  colors: BandColors;
-  /**
-   * Emit the band below the first threshold; for a gradient, paint values
-   * below the first threshold with the first colour instead of leaving them
-   * transparent. @default false
-   */
-  includeLower?: boolean;
-  /**
-   * Emit the band above the last threshold; for a gradient, paint values at
-   * or above the last threshold with the last colour. @default true
-   */
-  includeUpper?: boolean;
-}
-
-/** How the area between contour lines is painted. */
-export type ContourFill = "bands" | "gradient" | "none";
-
-/** Line configuration for {@link ContourRenderOptions}. */
-export interface ContourLineOptions {
-  /** CSS pixels, like MapLibre's `line-width`. @default 1 */
-  width?: number;
-  /** Hex or `rgb()`/`rgba()`. @default "#333333" */
-  color?: string;
-  /** Every k-th threshold (by index) is drawn as a major line. */
-  majorEvery?: number;
-  /** @default 2 × width */
-  majorWidth?: number;
-  /** @default color */
-  majorColor?: string;
-}
-
-/**
- * Render the raster as contours in the fragment shader instead of as imagery.
- *
- * Lifts the 8-bit restriction: any sample format in the texture table works,
- * because the value is read with an exact-typed sampler and interpolated in
- * the shader. Output is raster — no labels, no picking.
- */
-export interface ContourRenderOptions {
-  /** Strictly increasing levels in the raster's units (after GDAL scale/offset). */
-  thresholds: readonly number[];
-  /** Band to contour. @default 0 */
-  band?: number;
-  /**
-   * How the area between lines is painted. `"bands"` classifies the value
-   * against the thresholds and fills each band with one colour. `"gradient"`
-   * is the raw-raster rendering: `bands.colors` runs continuously from the
-   * first threshold to the last, ignoring the thresholds in between, which
-   * therefore needs at least two thresholds. `"none"` leaves a transparent
-   * base for lines only. Turning off both the fill and the lines is a
-   * configuration error.
-   * @default "bands"
-   */
-  fill?: ContourFill;
-  /** Fill colours; required unless `fill` is `"none"`. */
-  bands?: ContourBandOptions;
-  /**
-   * Contour lines, on by default; pass `false` for the fill only.
-   * @default { width: 1 }
-   */
-  lines?: ContourLineOptions | false;
-}
-
-/** A band of the contour model together with its colour. */
-export interface ContourBandWithColor extends ContourBand {
-  color: string;
-}
-
-/** The band model with colours, or `[]` unless the fill is `"bands"`. */
-export function resolveContourBands(
-  contour: ContourRenderOptions,
-): ContourBandWithColor[] {
-  if ((contour.fill ?? "bands") !== "bands" || !contour.bands) {
-    return [];
-  }
-  const model = bandsFromThresholds(contour.thresholds, contour.bands);
-  const colors = resolveBandColors(contour.bands.colors, model.length);
-  return model.map((band, k) => ({ ...band, color: colors[k]! }));
-}
-
-/** The `"gradient"` fill's domain and colour stops, for legends. */
-export interface ContourGradient {
-  /** The first threshold. */
-  min: number;
-  /** The last threshold. */
-  max: number;
-  /** CSS colours, evenly spaced from `min` to `max`. */
-  stops: string[];
-}
-
-/** Everything derived from {@link ContourRenderOptions} that needs no GL. */
-export interface ResolvedContourOptions {
-  band: number;
-  fill: ContourFill;
-  thresholds: PackedThresholds;
-  /** With colours; `[]` unless the fill is `"bands"`. */
-  bands: ContourBandWithColor[];
-  /** Colour lookup row, `null` unless the fill is `"bands"`. */
-  bandImage: BandColorImage | null;
-  /** Domain, stops and ramp image, `null` unless the fill is `"gradient"`. */
-  gradient: (ContourGradient & { image: BandColorImage }) | null;
-  includeLower: boolean;
-  includeUpper: boolean;
-  /** Line props minus nothing GL-specific; `null` when lines are off. */
-  lines: Omit<ContourLineProps, "thresholds"> | null;
-}
-
-const DEFAULT_LINE_COLOR = "#333333";
-const FILLS: readonly ContourFill[] = ["bands", "gradient", "none"];
-
-/**
- * Resolve and validate a contour configuration in one pass: thresholds are
- * packed, colours parsed and the band model built exactly once, and every
- * configuration error surfaces here as a `RangeError`.
- *
- * @param samplesPerPixel  When known (after the header is read), the band
- *                         index is checked against it too.
- */
-export function resolveContourOptions(
-  contour: ContourRenderOptions,
-  samplesPerPixel?: number,
-): ResolvedContourOptions {
-  const thresholds = packThresholds(contour.thresholds);
-  const band = contour.band ?? 0;
-  validateBandIndex(band, samplesPerPixel);
-  const fill = contour.fill ?? "bands";
-  if (!FILLS.includes(fill)) {
-    throw new RangeError(
-      `fill must be one of ${FILLS.map((f) => `"${f}"`).join(", ")}, got ${JSON.stringify(fill)}`,
-    );
-  }
-  if (fill !== "none" && !contour.bands) {
-    throw new RangeError(
-      `fill "${fill}" needs \`bands\` with colours; use fill: "none" for lines only`,
-    );
-  }
-  if (fill === "none" && contour.lines === false) {
-    throw new RangeError("contour needs a fill, lines or both");
-  }
-
-  const bands = resolveContourBands(contour);
-  let bandImage: BandColorImage | null = null;
-  if (fill === "bands") {
-    if (bands.length === 0) {
-      throw new RangeError(
-        "the thresholds and includeLower/includeUpper settings emit no band",
-      );
-    }
-    // Parses every colour, so an unparsable one fails here.
-    bandImage = bandColorImage(bands.map((b) => b.color));
-  }
-
-  let gradient: ResolvedContourOptions["gradient"] = null;
-  if (fill === "gradient") {
-    if (contour.thresholds.length < 2) {
-      throw new RangeError(
-        "a gradient fill runs from the first threshold to the last, so it needs at least two",
-      );
-    }
-    const stops = resolveGradientStops(contour.bands!.colors);
-    gradient = {
-      min: contour.thresholds[0]!,
-      max: contour.thresholds[contour.thresholds.length - 1]!,
-      stops,
-      // Parses every stop, so an unparsable one fails here.
-      image: gradientColorImage(stops),
-    };
-  }
-
-  let lines: ResolvedContourOptions["lines"] = null;
-  if (contour.lines !== false) {
-    const options = contour.lines ?? {};
-    const width = options.width ?? 1;
-    const majorWidth = options.majorWidth ?? 2 * width;
-    for (const [name, w] of [
-      ["width", width],
-      ["majorWidth", majorWidth],
-    ] as const) {
-      if (!(Number.isFinite(w) && w >= 0)) {
-        throw new RangeError(`lines.${name} must be a non-negative number`);
-      }
-    }
-    const color = options.color ?? DEFAULT_LINE_COLOR;
-    lines = {
-      width,
-      color: colorToVec4(color),
-      majorEvery: options.majorEvery,
-      majorWidth,
-      majorColor: colorToVec4(options.majorColor ?? color),
-    };
-  }
-
-  return {
-    band,
-    fill,
-    thresholds,
-    bands,
-    bandImage,
-    gradient,
-    includeLower: contour.bands?.includeLower ?? false,
-    includeUpper: contour.bands?.includeUpper ?? true,
-    lines,
-  };
-}
-
-/**
- * How a GeoTIFF's tiles become GPU textures and a module chain.
+ * How a source's tiles become GPU textures and a module chain.
  *
  * GL is touched only by `prepare`, `uploadTileTextures`, `destroyTileTextures`
  * and `destroy`. The first two must run inside MapLibre's custom-layer bracket
@@ -343,34 +115,26 @@ export function resolveContourOptions(
  * and rely on MapLibre's `setDirty()` afterwards. See "GL state" on
  * `RasterCustomLayer`.
  */
-export interface GeoTiffRenderer {
+export interface TileRenderer {
   /**
-   * Fetch and decode one tile. Asynchronous and GL-free, so it may finish
-   * between frames.
+   * Fetch and decode one tile of level `z`. Asynchronous and GL-free, so it
+   * may finish between frames.
    */
   loadTilePixels(
-    image: GeoTIFF | Overview,
-    options: {
-      x: number;
-      y: number;
-      signal: AbortSignal;
-      pool?: DecoderPool;
-    },
-  ): Promise<GeoTiffTilePixels>;
+    source: PlanarTileSource,
+    options: { z: number; x: number; y: number; signal: AbortSignal },
+  ): Promise<TilePixels>;
   /** Upload decoded pixels. Bracket-only. */
   uploadTileTextures(
     gl: WebGL2RenderingContext,
-    pixels: GeoTiffTilePixels,
-  ): GeoTiffTileTextures;
+    pixels: TilePixels,
+  ): TileTextures;
   /**
    * The module chain for one tile. Needs the layer-wide textures
    * {@link prepare} creates, and throws if it has not run yet.
    */
-  buildPipeline(textures: GeoTiffTileTextures): RenderPipeline;
-  destroyTileTextures(
-    gl: WebGL2RenderingContext,
-    textures: GeoTiffTileTextures,
-  ): void;
+  buildPipeline(textures: TileTextures): RenderPipeline;
+  destroyTileTextures(gl: WebGL2RenderingContext, textures: TileTextures): void;
   /**
    * Create or replace the layer-wide GPU resources — a palette's colormap,
    * a contour fill's colour lookup — and apply any change recorded by
@@ -400,38 +164,33 @@ export interface GeoTiffRenderer {
   updateContour(contour: ResolvedContourOptions): void;
   /**
    * Re-compose imagery in place, for every tile already built: another band
-   * selection, another stretch, or both. Validates against the file's tags
-   * and throws a `RangeError` before touching any tile. GL-free, and takes
+   * selection, another stretch, or both. Validates against the layout and
+   * throws a `RangeError` before touching any tile. GL-free, and takes
    * effect on the next frame. The contour renderer refuses it with a
    * `RangeError`: its tiles are not imagery.
    */
   updateImagery(imagery: ImageryRenderOptions): void;
 }
 
-export interface InferRenderPipelineOptions extends ImageryRenderOptions {
+export interface RendererOptions extends ImageryRenderOptions {
   /** Render as contours instead of imagery; `bands`/`rescale` are ignored. */
   contour?: ContourRenderOptions;
-  /**
-   * The primary IFD's `ExtraSamples` tag (see `readExtraSamples`), which
-   * decides whether a fourth band is alpha. Absent or `null` means the tag
-   * is absent.
-   */
-  extraSamples?: readonly number[] | null;
 }
 
-export function inferRenderPipeline(
-  geotiff: GeoTIFF,
+/**
+ * The renderer for a source with `layout`: imagery, or contours with the
+ * `contour` option. Throws a `RangeError` for options that do not fit the
+ * layout, with no GL touched.
+ */
+export function createRenderer(
+  layout: SampleLayout,
   gl: WebGL2RenderingContext,
-  options: InferRenderPipelineOptions = {},
-): GeoTiffRenderer {
-  const { sampleFormat } = geotiff.cachedTags;
-  if (sampleFormat === null) {
-    throw new Error("SampleFormat tag is required to infer a render pipeline");
-  }
+  options: RendererOptions = {},
+): TileRenderer {
   if (options.contour) {
-    return createContourRenderer(geotiff, gl, options.contour);
+    return createContourRenderer(layout, gl, options.contour);
   }
-  return createImageryRenderer(geotiff, gl, options);
+  return createImageryRenderer(layout, gl, options);
 }
 
 /**
@@ -443,7 +202,7 @@ export function inferRenderPipeline(
  * and `alphaMax` is what a sampled alpha band is divided by to reach [0, 1].
  */
 function bandSampling(
-  geotiff: GeoTIFF,
+  layout: SampleLayout,
   gl: WebGL2RenderingContext,
 ): {
   format: GLTextureFormat;
@@ -451,22 +210,21 @@ function bandSampling(
   nodataSampled: number | null;
   alphaMax: number;
 } {
-  const { bitsPerSample, sampleFormat, nodata } = geotiff.cachedTags;
-  const format = inferTextureFormat(gl, 1, bitsPerSample, sampleFormat!);
-  const bits = bitsPerSample[0]!;
-  const denorm = format.normalized ? 2 ** bits - 1 : 1;
+  const { bits, kind, nodata } = layout;
+  const format = inferTextureFormat(gl, 1, bits, kind);
+  const denorm = denormOf(layout);
   return {
     format,
     denorm,
     nodataSampled: nodata === null ? null : nodata / denorm,
-    alphaMax: sampleTypeMax(bits, sampleFormat![0]!) / denorm,
+    alphaMax: sampleTypeMax(bits, kind) / denorm,
   };
 }
 
 /** The mask module for a tile that has a mask texture, else nothing. */
 function maskModule(
   gl: WebGL2RenderingContext,
-  textures: GeoTiffTileTextures,
+  textures: TileTextures,
 ): RasterModuleInstance[] {
   return textures.mask
     ? [
@@ -485,8 +243,8 @@ function maskModule(
  * tile's payload holds; the program cache compiles any new chain on demand.
  */
 interface LivePipelines {
-  buildPipeline: GeoTiffRenderer["buildPipeline"];
-  destroyTileTextures: GeoTiffRenderer["destroyTileTextures"];
+  buildPipeline: TileRenderer["buildPipeline"];
+  destroyTileTextures: TileRenderer["destroyTileTextures"];
   /** Rebuild every live pipeline from the current style. */
   rebuild(): void;
   /** Forget every pipeline, for the renderer's `destroy`. */
@@ -494,9 +252,9 @@ interface LivePipelines {
 }
 
 function livePipelines(
-  modulesFor: (textures: GeoTiffTileTextures) => RenderPipeline,
+  modulesFor: (textures: TileTextures) => RenderPipeline,
 ): LivePipelines {
-  const live = new Map<GeoTiffTileTextures, RenderPipeline>();
+  const live = new Map<TileTextures, RenderPipeline>();
   return {
     buildPipeline: (textures) => {
       const pipeline = modulesFor(textures);
@@ -521,51 +279,27 @@ function livePipelines(
 
 /** Imagery renderer: `BandTexture` seed → mask → stretch → colour. */
 function createImageryRenderer(
-  geotiff: GeoTIFF,
+  layout: SampleLayout,
   gl: WebGL2RenderingContext,
-  options: InferRenderPipelineOptions,
-): GeoTiffRenderer {
-  const {
-    bitsPerSample,
-    colorMap,
-    photometric,
-    sampleFormat,
-    samplesPerPixel,
-  } = geotiff.cachedTags;
+  options: RendererOptions,
+): TileRenderer {
   const {
     format: textureFormat,
-    denorm,
     nodataSampled,
     alphaMax,
-  } = bandSampling(geotiff, gl);
+  } = bandSampling(layout, gl);
   const seed = BandTexture[textureFormat.sampler];
 
   // Palette indices cannot be interpolated — a value halfway between two
-  // classes is a third, unrelated class.
-  const isPalette = photometric === Photometric.Palette;
-  // Parsed now, so a missing or malformed ColorMap fails while the source is
-  // opening; the texture itself waits for `prepare`, inside MapLibre's GL
-  // bracket, which consumes this.
-  let colormap: ImageData | undefined;
-  if (isPalette) {
-    if (!colorMap) {
-      throw new Error(
-        "ColorMap tag is required for PhotometricInterpretation Palette",
-      );
-    }
-    colormap = parseColormap(colorMap);
-  }
+  // classes is a third, unrelated class. The layout parsed the colormap
+  // while the source opened; the texture itself waits for `prepare`, inside
+  // MapLibre's GL bracket, which consumes this.
+  const isPalette = layout.colormap !== null;
+  let colormap: ImageData | undefined = layout.colormap ?? undefined;
   let colormapTexture: WebGLTexture | undefined;
 
   const resolve = (imagery: ImageryRenderOptions): ResolvedImagery =>
-    resolveImageryOptions(imagery, {
-      samplesPerPixel,
-      photometric,
-      extraSamples: options.extraSamples ?? null,
-      bitsPerSample: bitsPerSample[0]!,
-      sampleFormat: sampleFormat![0]!,
-      denorm,
-    });
+    resolveImageryOptions(imagery, layout);
 
   /**
    * The colour module, built per tile rather than held in the style: the
@@ -624,7 +358,7 @@ function createImageryRenderer(
 
   let style = createStyle(resolve(options));
 
-  const modulesFor = (textures: GeoTiffTileTextures): RenderPipeline => {
+  const modulesFor = (textures: TileTextures): RenderPipeline => {
     const color = colorModule(style.color);
     return [
       {
@@ -649,8 +383,8 @@ function createImageryRenderer(
 
   return {
     // No halo: see `fetchTilePixels`.
-    loadTilePixels: (image, loadOptions) =>
-      fetchTilePixels(image, loadOptions, undefined),
+    loadTilePixels: (source, loadOptions) =>
+      fetchTilePixels(source, loadOptions, undefined),
     uploadTileTextures: (glContext, pixels) =>
       uploadTileTextures(glContext, pixels, textureFormat),
     buildPipeline: pipelines.buildPipeline,
@@ -699,42 +433,6 @@ function createImageryRenderer(
   };
 }
 
-/** A decoded tile as band planes. */
-interface PlanarTile {
-  width: number;
-  height: number;
-  planes: RasterTypedArray[];
-  mask: Uint8Array | null;
-}
-
-/**
- * The tile as band planes. A pixel-interleaved tile is converted in place,
- * the first time it is seen: the halo cache hands the same `Tile` object to
- * every load it serves as a neighbour, so this de-interleaves it once, and
- * dropping the interleaved copy keeps the cache's byte budget honest.
- */
-function planarTile(tile: Tile): PlanarTile {
-  const { array } = tile;
-  const { width, height, mask } = array;
-  if (array.layout === "band-separate") {
-    return { width, height, planes: bandPlanes(array), mask };
-  }
-  const planes = bandPlanes(array);
-  const { count, transform, crs, nodata } = array;
-  tile.array = {
-    layout: "band-separate",
-    width,
-    height,
-    count,
-    mask,
-    transform,
-    crs,
-    nodata,
-    bands: planes,
-  };
-  return { width, height, planes, mask };
-}
-
 /** One band of a planar tile, in the shape the halo stitcher reads. */
 function plane(tile: PlanarTile, band: number): Stitchable {
   const { width, height, mask } = tile;
@@ -758,40 +456,34 @@ function plane(tile: PlanarTile, band: number): Stitchable {
  * and a halo would cost up to eight neighbour fetches and decodes per tile.
  */
 async function fetchTilePixels(
-  image: GeoTIFF | Overview,
-  options: Parameters<GeoTiffRenderer["loadTilePixels"]>[1],
+  source: PlanarTileSource,
+  options: Parameters<TileRenderer["loadTilePixels"]>[1],
   haloCache: DecodedTileCache | undefined,
-): Promise<GeoTiffTilePixels> {
+): Promise<TilePixels> {
+  const { z, x, y, signal } = options;
   if (!haloCache) {
-    const tile = await image.fetchTile(options.x, options.y, {
-      boundless: false,
-      pool: options.pool,
-      signal: options.signal,
+    const { planes, width, height, mask } = await source.fetchTile(z, x, y, {
+      signal,
     });
-    const { planes, width, height, mask } = planarTile(tile);
     return { planes, width, height, halo: 0, mask };
   }
-  const { x: tilesAcross, y: tilesDown } = image.tileCount;
-  const neighbours = neighbourCoordinates(
-    options.x,
-    options.y,
-    tilesAcross,
-    tilesDown,
-  );
+  const { x: tilesAcross, y: tilesDown } = source.tileCount(z);
+  const neighbours = neighbourCoordinates(x, y, tilesAcross, tilesDown);
   const [own, ...others] = await haloCache.getTiles(
-    image,
-    [[options.x, options.y], ...neighbours.map((n) => [n.x, n.y] as const)],
-    { pool: options.pool, signal: options.signal },
+    source,
+    z,
+    [[x, y], ...neighbours.map((n) => [n.x, n.y] as const)],
+    { signal },
   );
   if (own!.status === "rejected") {
     throw own!.reason;
   }
-  const centre = planarTile(own!.value);
+  const centre = own!.value;
   const grid: Array<PlanarTile | undefined> = [];
   neighbours.forEach((neighbour, i) => {
     const result = others[i]!;
     if (result.status === "fulfilled") {
-      grid[neighbourIndex(neighbour.offset)] = planarTile(result.value);
+      grid[neighbourIndex(neighbour.offset)] = result.value;
     }
   });
   const planes = centre.planes.map((_, band) =>
@@ -811,9 +503,9 @@ async function fetchTilePixels(
  */
 function uploadTileTextures(
   gl: WebGL2RenderingContext,
-  pixels: GeoTiffTilePixels,
+  pixels: TilePixels,
   textureFormat: GLTextureFormat,
-): GeoTiffTileTextures {
+): TileTextures {
   const { planes, width, height, halo, mask } = pixels;
   const paddedWidth = width + 2 * halo;
   const paddedHeight = height + 2 * halo;
@@ -833,7 +525,7 @@ function uploadTileTextures(
       width,
       height,
       data: mask,
-      format: inferTextureFormat(gl, 1, [8], [SampleFormat.Uint]),
+      format: inferTextureFormat(gl, 1, 8, "unorm"),
       // Nearest, so a mask edge never interpolates into a half-transparent
       // fringe.
       linear: false,
@@ -850,21 +542,20 @@ function uploadTileTextures(
  * knows.
  */
 function createContourRenderer(
-  geotiff: GeoTIFF,
+  layout: SampleLayout,
   gl: WebGL2RenderingContext,
   contour: ContourRenderOptions,
-): GeoTiffRenderer {
-  const { samplesPerPixel } = geotiff.cachedTags;
+): TileRenderer {
   // Everything a tile's props need is resolved once here: `buildPipeline`
   // runs per tile and `getUniforms` per tile per frame, so no colour parsing
   // or array allocation may live there.
-  const resolved = resolveContourOptions(contour, samplesPerPixel);
+  const resolved = resolveContourOptions(contour, layout.bandCount);
 
   const {
     format: textureFormat,
     denorm,
     nodataSampled,
-  } = bandSampling(geotiff, gl);
+  } = bandSampling(layout, gl);
   const seed = ValueTexture[textureFormat.sampler];
 
   const colorTexture = (
@@ -876,12 +567,7 @@ function createContourRenderer(
       width: image.width,
       height: image.height,
       data: image.data,
-      format: inferTextureFormat(
-        glContext,
-        4,
-        [8, 8, 8, 8],
-        [SampleFormat.Uint],
-      ),
+      format: inferTextureFormat(glContext, 4, 8, "unorm"),
       linear,
     });
 
@@ -953,8 +639,8 @@ function createContourRenderer(
     }
     return {
       band: options.band,
-      scale: denorm * (geotiff.scales[options.band] ?? 1),
-      offset: geotiff.offsets[options.band] ?? 0,
+      scale: denorm * (layout.scales[options.band] ?? 1),
+      offset: layout.offsets[options.band] ?? 0,
       fill,
       lines: options.lines
         ? { thresholds: options.thresholds, ...options.lines }
@@ -979,7 +665,7 @@ function createContourRenderer(
   let style: ContourStyle | undefined;
   let pending: ResolvedContourOptions | null = resolved;
 
-  const modulesFor = (textures: GeoTiffTileTextures): RenderPipeline => {
+  const modulesFor = (textures: TileTextures): RenderPipeline => {
     if (!style) {
       throw new Error(
         "buildPipeline needs the contour colour textures: call prepare(gl) first",
@@ -1011,8 +697,8 @@ function createContourRenderer(
   const haloCache = new DecodedTileCache();
 
   return {
-    loadTilePixels: (image, options) =>
-      fetchTilePixels(image, options, haloCache),
+    loadTilePixels: (source, options) =>
+      fetchTilePixels(source, options, haloCache),
     uploadTileTextures: (glContext, pixels) =>
       uploadTileTextures(glContext, pixels, textureFormat),
     buildPipeline: pipelines.buildPipeline,

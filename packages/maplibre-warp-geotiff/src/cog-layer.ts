@@ -17,44 +17,45 @@ import {
 } from "@developmentseed/proj";
 import type {
   Bounds,
+  ContourBandWithColor,
+  ContourGradient,
+  ContourRenderOptions,
+  ImageryRenderOptions,
+  PlanarTileSource,
   Point,
   RasterCustomLayerProps,
   RasterSource,
   RasterTileData,
   RasterTilePayload,
   RenderPipeline,
+  Rescale,
+  ResolvedContourOptions,
+  SampleLayout,
   TileIndex,
   TileMeshData,
+  TilePixels,
+  TileRenderer,
 } from "@yutannihilation/maplibre-warp-raster";
 import {
+  abortError,
   buildTileMesh,
   createInitialWebMercatorTriangulation,
+  createRenderer,
   DEFAULT_MAX_ERROR,
   epsg3857FromMercator,
   GpuMesh,
   MAX_WEB_MERCATOR_LAT,
   mercatorFromEPSG3857,
   RasterCustomLayer,
+  resolveContourOptions,
   UnrecoverableSourceError,
+  validateImageryOptions,
 } from "@yutannihilation/maplibre-warp-raster";
 import type { CustomRenderMethodInput, Map as MapLibreMap } from "maplibre-gl";
 import proj4 from "proj4";
-import type { ImageryRenderOptions, Rescale } from "./bands.js";
-import { readExtraSamples, validateImageryOptions } from "./bands.js";
 import { geoTiffToDescriptor, imageForLevel } from "./geotiff-tileset.js";
-import { abortError, fetchGeoTIFF } from "./geotiff-utils.js";
-import type {
-  ContourBandWithColor,
-  ContourGradient,
-  ContourRenderOptions,
-  GeoTiffRenderer,
-  GeoTiffTilePixels,
-  ResolvedContourOptions,
-} from "./render-pipeline.js";
-import {
-  inferRenderPipeline,
-  resolveContourOptions,
-} from "./render-pipeline.js";
+import { fetchGeoTIFF, planarTile } from "./geotiff-utils.js";
+import { layoutFromTags, readExtraSamples } from "./tiff-layout.js";
 
 /**
  * Default per-origin request cap. Six matches the browser's HTTP/1.1
@@ -140,8 +141,10 @@ export class COGLayer extends RasterCustomLayer {
   private resolvedContour?: ResolvedContourOptions;
   /** Current imagery options; start as the props', see {@link setBands}. */
   private imagery: ImageryRenderOptions;
-  private renderer?: GeoTiffRenderer;
+  private renderer?: TileRenderer;
   private geotiff?: GeoTIFF;
+  /** The open file's sample layout, for option checks after opening. */
+  private layout?: SampleLayout;
 
   constructor(props: COGLayerProps) {
     super(props);
@@ -206,10 +209,7 @@ export class COGLayer extends RasterCustomLayer {
     }
     // Resolved exactly once: this validates, feeds the renderer, and is what
     // `getBands()` hands out afterwards.
-    const resolved = resolveContourOptions(
-      contour,
-      this.geotiff?.cachedTags.samplesPerPixel,
-    );
+    const resolved = resolveContourOptions(contour, this.layout?.bandCount);
     if (this.renderer) {
       // Recorded now, applied by `prepare` in the next frame's `prerender`,
       // inside MapLibre's GL-state bracket.
@@ -292,6 +292,7 @@ export class COGLayer extends RasterCustomLayer {
     this.renderer?.destroy(gl);
     this.renderer = undefined;
     this.geotiff = undefined;
+    this.layout = undefined;
   }
 
   protected async createSource({
@@ -308,6 +309,7 @@ export class COGLayer extends RasterCustomLayer {
     this.renderer?.destroy(gl);
     this.renderer = undefined;
     this.geotiff = undefined;
+    this.layout = undefined;
 
     const geotiff = await fetchGeoTIFF(this.props.geotiff, {
       concurrencyLimiter:
@@ -387,12 +389,13 @@ export class COGLayer extends RasterCustomLayer {
       Math.min(rawBounds[3], MAX_WEB_MERCATOR_LAT),
     ];
 
-    let renderer: GeoTiffRenderer;
+    let renderer: TileRenderer;
+    let layout: SampleLayout;
     try {
-      renderer = inferRenderPipeline(geotiff, gl, {
+      layout = layoutFromTags(geotiff, extraSamples);
+      renderer = createRenderer(layout, gl, {
         contour: this.contour,
         ...this.imagery,
-        extraSamples,
       });
     } catch (error) {
       // Every I/O is done by now: a RangeError here says the options do not
@@ -402,6 +405,7 @@ export class COGLayer extends RasterCustomLayer {
         : error;
     }
     this.renderer = renderer;
+    this.layout = layout;
 
     this.props.onGeoTIFFLoad?.(geotiff, {
       projection: sourceProjection,
@@ -418,6 +422,28 @@ export class COGLayer extends RasterCustomLayer {
     const maxError = this.props.maxError ?? DEFAULT_MAX_ERROR;
     const pool = this.props.pool ?? defaultDecoderPool();
 
+    // The file's tiles as the renderer reads them: decoded in the worker
+    // pool, clipped at the image edge, one plane per band. Batched fetches
+    // let the library coalesce byte ranges for a contour tile's neighbours.
+    const tiles: PlanarTileSource = {
+      tileCount: (z) => imageForLevel(geotiff, z).tileCount,
+      fetchTile: async (z, x, y, { signal }) =>
+        planarTile(
+          await imageForLevel(geotiff, z).fetchTile(x, y, {
+            boundless: false,
+            pool,
+            signal,
+          }),
+        ),
+      fetchTiles: async (z, xy, { signal }) =>
+        (
+          await imageForLevel(geotiff, z).fetchTiles(
+            xy.map(([x, y]): [number, number] => [x, y]),
+            { boundless: false, pool, signal },
+          )
+        ).map(planarTile),
+    };
+
     // Source CRS ↔ MapLibre mercator [0, 1]. Built once so the reprojector
     // sees stable closures.
     const forwardReproject = (x: number, y: number): Point =>
@@ -431,12 +457,11 @@ export class COGLayer extends RasterCustomLayer {
       index: TileIndex,
       { signal }: { signal: AbortSignal },
     ): Promise<RasterTileData> => {
-      const image = imageForLevel(geotiff, index.z);
-      const pixels = await renderer.loadTilePixels(image, {
+      const pixels = await renderer.loadTilePixels(tiles, {
+        z: index.z,
         x: index.x,
         y: index.y,
         signal,
-        pool,
       });
 
       if (signal.aborted) {
@@ -492,8 +517,8 @@ export class COGLayer extends RasterCustomLayer {
  */
 function uploadTile(
   gl: WebGL2RenderingContext,
-  renderer: GeoTiffRenderer,
-  pixels: GeoTiffTilePixels,
+  renderer: TileRenderer,
+  pixels: TilePixels,
   meshData: TileMeshData,
 ): RasterTilePayload {
   const textures = renderer.uploadTileTextures(gl, pixels);

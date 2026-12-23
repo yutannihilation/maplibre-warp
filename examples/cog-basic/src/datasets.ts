@@ -2,7 +2,7 @@ import type {
   ContourFill,
   ContourRenderOptions,
   Rescale,
-} from "@yutannihilation/maplibre-warp-geotiff";
+} from "@yutannihilation/maplibre-warp-raster";
 import { MAX_THRESHOLDS } from "@yutannihilation/maplibre-warp-raster/gpu-modules";
 import {
   interpolateCividis,
