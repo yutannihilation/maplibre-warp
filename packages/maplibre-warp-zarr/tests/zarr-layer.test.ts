@@ -124,6 +124,7 @@ describe("ZarrLayer.openSource", () => {
         "spatial:dimensions": ["y", "x"],
         "spatial:transform": [1, 0, -180, 0, -1, 90],
         "spatial:shape": [180, 360],
+        _FillValue: -9999,
       },
       fillValue: -9999,
       fill: (r, c) => r + c,

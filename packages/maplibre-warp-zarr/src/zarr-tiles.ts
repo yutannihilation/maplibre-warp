@@ -64,8 +64,8 @@ function gatherPlane(
 }
 
 /**
- * A {@link PlanarTileSource} over `levels` (finest first, as the store
- * lists them; `z = 0` is the coarsest). No batched fetch: zarrita's `get`
+ * A {@link PlanarTileSource} over `levels` (finest first, as
+ * `parseGeoZarr` returns them; `z = 0` is the coarsest). No batched fetch: zarrita's `get`
  * already fetches a region's chunks concurrently, and range coalescing is
  * the store's business.
  */
