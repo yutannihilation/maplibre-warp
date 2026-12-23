@@ -45,8 +45,9 @@ and the data reaches the GPU unquantised.
 | --- | --- |
 | `@yutannihilation/maplibre-warp-raster` | Renderer core: the custom-layer base classes, tile scheduler, warp mesh, shader assembly and program cache, texture formats, the imagery and contour renderers. Source-format agnostic: a source is a sample layout plus a tile reader. |
 | `@yutannihilation/maplibre-warp-geotiff` | COG specifics: opening the file, building the tile pyramid, describing the samples from TIFF tags, reading tiles. |
+| `@yutannihilation/maplibre-warp-zarr` | GeoZarr specifics: opening the store with [zarrita](https://zarrita.dev/), reading the `spatial`, `proj` and `multiscales` conventions, describing the samples from the dtype, reading chunks as tiles. |
 
-`examples/cog-basic` is a Vite app with eight datasets that exercise different
+`examples/cog-basic` is a Vite app with ten datasets that exercise different
 paths: swisstopo PK1000 (EPSG:2056 oblique Mercator, RGB), NLCD land cover
 (Albers Equal Area, palette + nodata), a Tennessee orthophoto (EPSG:2274
 State Plane in US survey feet, grayscale + nodata), NAIP (EPSG:26913, four
@@ -54,11 +55,17 @@ uint8 bands where the fourth is near-infrared), a Maxar WorldView-3 scene
 (EPSG:32646, eight uint16 bands plus a mask, composed live from a preset
 selector and a stretch slider), two float32 DEMs (swissALTI3D in EPSG:2056,
 USGS 3DEP in EPSG:4326) and a uint16 Sentinel-2 band (EPSG:32636), the last
-three drawn as shader contours with a legend. A projection selector switches
-the map between mercator, globe and vertical-perspective.
+three drawn as shader contours with a legend, plus two GeoZarr stores: a
+three-level pyramid cut from the 3DEP DEM (generated locally by
+`examples/cog-basic/scripts/make-geozarr.py`, run it once with `uv run`; listed
+under `pnpm dev` only, since the published demo does not carry it) and
+the AlphaEarth embeddings mosaic (a single sharded level, 64 int8 bands). A
+projection selector switches the map between mercator, globe and
+vertical-perspective.
 
 ```bash
 pnpm install
+uv run examples/cog-basic/scripts/make-geozarr.py   # the local GeoZarr fixture
 pnpm dev
 ```
 
@@ -202,6 +209,47 @@ Colours are hex or `rgb()`/`rgba()` strings, and every contour option
 is validated in the `COGLayer` constructor so a misconfiguration fails before
 any network request. Output is raster: no labels and no picking.
 
+### GeoZarr
+
+`ZarrLayer` draws a Zarr store the same way, with the same options and the
+same live `setContour`/`setBands`/`setRescale`. It reads the
+[GeoZarr](https://geozarr.org/) conventions — `spatial:*` for the axes,
+affine and shape, `proj:*` for the CRS, `multiscales.layout` for the
+pyramid — and treats one chunk as one tile (the inner chunk of a sharded
+array). Zarr v2 and v3, any codec zarrita knows, consolidated metadata when
+the root has it.
+
+```ts
+import { ZarrLayer } from "@yutannihilation/maplibre-warp-zarr";
+
+// A multiscale group: every level listed in `multiscales.layout`.
+new ZarrLayer({ id: "dem", zarr: "https://example.com/dem.zarr", contour });
+
+// A `[time, band, y, x]` array under a group that carries the conventions:
+// pin every non-spatial dimension but one, which becomes the band axis.
+new ZarrLayer({
+  id: "embeddings",
+  zarr: "https://example.com/mosaic",
+  variable: "embeddings",
+  selection: { time: 8 },
+  bands: [0, 1, 2],
+  rescale: [-127, 127],
+});
+
+// A store without the conventions: describe it yourself.
+new ZarrLayer({ id: "t2m", zarr: store, metadata: { "proj:code": "EPSG:4326", … } });
+```
+
+`zarr` may also be a zarrita `Group` or `Array` the application opened, for
+authentication, a custom `fetch` or range coalescing. The dtype decides the
+texture: 8/16/32-bit integers and float32 as they are, float64 and float16
+narrowed to float32, booleans as bytes; 64-bit integers and strings are refused.
+Nodata is the array's CF `_FillValue` (or `missing_value`) attribute, or the
+`nodata` option; the Zarr `fill_value` is not taken as nodata, because every
+array has one and it is usually 0. CF `scale_factor`/`add_offset` feed the
+contour value. Without a photometric tag, one band draws as grey and three
+as RGB; anything else needs `bands`.
+
 ### Globe
 
 The layer follows whichever projection the map is rendering with, read every
@@ -258,12 +306,19 @@ choice, are in [`docs/internals.md`](docs/internals.md).
 - **Primary world only.** Panning past the antimeridian will not draw a wrapped
   copy of the raster.
 - **Single COG per layer.** No band compositing across files, no mosaics.
+- **GeoZarr, strictly.** `ZarrLayer` needs the conventions (or `metadata`):
+  no `spatial_ref`/CF georeferencing, no node registration, no transposed
+  spatial axes, and every multiscale level must be an array that carries its
+  own `spatial:transform` and `spatial:shape` (relative `transform.scale` is
+  not derived, and a pyramid whose levels are groups is refused). `selection` pins by integer index. A single-level store has no
+  overviews, so start the map at a zoom where its chunks are a sensible
+  number: the layer has no minimum zoom of its own.
 
 ## Development
 
 ```bash
 pnpm install
-pnpm build       # tsc --build across both packages
+pnpm build       # tsc --build across all packages
 pnpm test        # vitest
 pnpm typecheck
 pnpm check       # biome lint + format

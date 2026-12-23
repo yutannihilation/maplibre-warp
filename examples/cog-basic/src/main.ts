@@ -2,7 +2,12 @@ import { COGLayer } from "@yutannihilation/maplibre-warp-geotiff";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 
-import type { ContourFill } from "@yutannihilation/maplibre-warp-raster";
+import type {
+  ContourFill,
+  GeographicBounds,
+  PlanarRasterLayer,
+} from "@yutannihilation/maplibre-warp-raster";
+import { ZarrLayer } from "@yutannihilation/maplibre-warp-zarr";
 import type { LayerSpecification, ProjectionSpecification } from "maplibre-gl";
 // maplibre-gl v6 resolves its worker through a dynamic `new URL()`, which no
 // bundler can statically analyse, so the worker chunk is never emitted and the
@@ -86,7 +91,7 @@ function firstSymbolLayerId(): string | undefined {
     .layers?.find((layer: LayerSpecification) => layer.type === "symbol")?.id;
 }
 
-let current: COGLayer | undefined;
+let current: PlanarRasterLayer | undefined;
 let currentDataset: Dataset | undefined;
 /** Once the user has picked a scheme it carries across datasets. */
 let schemeChosen = false;
@@ -174,34 +179,75 @@ function showDataset(dataset: Dataset): void {
     }
   }
 
-  statusEl.textContent = `${dataset.note}\nopening COG…`;
+  statusEl.textContent = `${dataset.note}\nopening ${dataset.zarr ? "store" : "COG"}…`;
+
+  if (dataset.fit === false) {
+    // Before the layer is added, so that it never selects tiles for the
+    // previous dataset's view: a single-level store has no overviews to
+    // fall back on when that view is zoomed far out.
+    map.jumpTo({ center: dataset.center, zoom: dataset.zoom });
+  }
 
   const started = performance.now();
-  current = new COGLayer({
+  const common = {
     id: LAYER_ID,
-    geotiff: dataset.url,
     opacity: Number(opacityEl.value),
     contour: contourFromControls(dataset),
     bands: bandsFromControls(dataset),
     rescale: rescaleFromControls(dataset),
-    onGeoTIFFLoad: (geotiff, { projection, geographicBounds }) => {
-      const headerMs = Math.round(performance.now() - started);
-      statusEl.textContent = [
-        dataset.note,
-        `CRS: ${projection.title || projection.projName || geotiff.crs}`,
-        `size: ${geotiff.width} × ${geotiff.height}, ${geotiff.overviews.length} overviews`,
-        `bands: ${geotiff.count}, nodata: ${geotiff.nodata ?? "none"}`,
-        `header read in ${headerMs} ms`,
-      ].join("\n");
-      map.fitBounds(
-        [
-          [geographicBounds.west, geographicBounds.south],
-          [geographicBounds.east, geographicBounds.north],
-        ],
-        { padding: 24, duration: 0 },
-      );
-    },
-  });
+  };
+  /** Status lines once the source is open, and the view to take. */
+  const opened = (lines: string[], bounds: GeographicBounds): void => {
+    const headerMs = Math.round(performance.now() - started);
+    statusEl.textContent = [
+      dataset.note,
+      ...lines,
+      `opened in ${headerMs} ms`,
+    ].join("\n");
+    if (dataset.fit === false) {
+      return;
+    }
+    map.fitBounds(
+      [
+        [bounds.west, bounds.south],
+        [bounds.east, bounds.north],
+      ],
+      { padding: 24, duration: 0 },
+    );
+  };
+  current = dataset.zarr
+    ? new ZarrLayer({
+        ...common,
+        zarr: dataset.url,
+        ...dataset.zarr,
+        onZarrLoad: (
+          _node,
+          { projection, geographicBounds, levels, bandCount, dimensionNames },
+        ) => {
+          opened(
+            [
+              `CRS: ${projection.title || projection.projName}`,
+              `levels: ${levels.map((l) => `${l.width} × ${l.height}`).join(", ")}`,
+              `dims: ${dimensionNames.join(", ")}; bands: ${bandCount}`,
+            ],
+            geographicBounds,
+          );
+        },
+      })
+    : new COGLayer({
+        ...common,
+        geotiff: dataset.url,
+        onGeoTIFFLoad: (geotiff, { projection, geographicBounds }) => {
+          opened(
+            [
+              `CRS: ${projection.title || projection.projName || geotiff.crs}`,
+              `size: ${geotiff.width} × ${geotiff.height}, ${geotiff.overviews.length} overviews`,
+              `bands: ${geotiff.count}, nodata: ${geotiff.nodata ?? "none"}`,
+            ],
+            geographicBounds,
+          );
+        },
+      });
 
   map.addLayer(current, firstSymbolLayerId());
   renderLegend(current);
@@ -258,7 +304,7 @@ const legendNumber = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
  * Legend from the layer's own model: a swatch and a range per band, or a
  * ramp with its end values for a gradient. Empty for lines only.
  */
-function renderLegend(layer: COGLayer): void {
+function renderLegend(layer: PlanarRasterLayer): void {
   const fmt = (v: number) => legendNumber.format(v);
   const gradient = layer.getGradient();
   if (gradient) {
@@ -361,7 +407,7 @@ map.on("error", (event: { error: unknown }) => {
 declare global {
   interface Window {
     /** Exposed for browser-driven verification. */
-    __cog: { map: maplibregl.Map; layer: () => COGLayer | undefined };
+    __cog: { map: maplibregl.Map; layer: () => PlanarRasterLayer | undefined };
   }
 }
 window.__cog = { map, layer: () => current };

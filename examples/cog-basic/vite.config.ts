@@ -31,6 +31,10 @@ export default defineConfig({
         find: "@yutannihilation/maplibre-warp-geotiff",
         replacement: src("maplibre-warp-geotiff/src/index.ts"),
       },
+      {
+        find: "@yutannihilation/maplibre-warp-zarr",
+        replacement: src("maplibre-warp-zarr/src/index.ts"),
+      },
     ],
   },
   optimizeDeps: {
