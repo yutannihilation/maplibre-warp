@@ -147,8 +147,8 @@ const FILLS: readonly ContourFill[] = ["bands", "gradient", "none"];
  * packed, colours parsed and the band model built exactly once, and every
  * configuration error surfaces here as a `RangeError`.
  *
- * @param bandCount  When known (after the source is open), the band index
- *                   is checked against it too.
+ * @param bandCount  When known (once the source has reported it), the band
+ *                   index is checked against it too.
  */
 export function resolveContourOptions(
   contour: ContourRenderOptions,
