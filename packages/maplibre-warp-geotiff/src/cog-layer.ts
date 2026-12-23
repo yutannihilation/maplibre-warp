@@ -128,6 +128,9 @@ export class COGLayer extends PlanarRasterLayer {
       return null;
     }
     this.geotiff = geotiff;
+    // The header is enough to check a contour band; the CRS lookup below can
+    // take much longer.
+    this.announceBandCount(geotiff.cachedTags.samplesPerPixel);
 
     const crs = geotiff.crs;
     const resolveEpsg = this.props.epsgResolver ?? defaultEpsgResolver;

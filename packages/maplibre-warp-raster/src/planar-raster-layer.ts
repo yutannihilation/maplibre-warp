@@ -113,6 +113,11 @@ export abstract class PlanarRasterLayer extends RasterCustomLayer {
   private renderer?: TileRenderer;
   /** The open source's sample layout, for option checks after opening. */
   private layout?: SampleLayout;
+  /**
+   * The band count a subclass reported while the source was still opening,
+   * see {@link announceBandCount}. {@link layout} takes over once it is set.
+   */
+  private openingBandCount?: number;
 
   constructor(props: PlanarRasterLayerProps) {
     super(props);
@@ -137,6 +142,16 @@ export abstract class PlanarRasterLayer extends RasterCustomLayer {
     gl: WebGL2RenderingContext;
     signal: AbortSignal;
   }): Promise<PlanarSource | null>;
+
+  /**
+   * For {@link openSource} to call as soon as it knows how many bands the
+   * source has, which is usually well before its CRS is resolved. From then
+   * on {@link setContour} refuses a band the source lacks; before, such a
+   * call is only caught when the renderer is built, and fails the open.
+   */
+  protected announceBandCount(bandCount: number): void {
+    this.openingBandCount = bandCount;
+  }
 
   /**
    * Called once the source has opened and its options have been checked
@@ -192,7 +207,10 @@ export abstract class PlanarRasterLayer extends RasterCustomLayer {
     }
     // Resolved exactly once: this validates, feeds the renderer, and is what
     // `getBands()` hands out afterwards.
-    const resolved = resolveContourOptions(contour, this.layout?.bandCount);
+    const resolved = resolveContourOptions(
+      contour,
+      this.layout?.bandCount ?? this.openingBandCount,
+    );
     if (this.renderer) {
       // Recorded now, applied by `prepare` in the next frame's `prerender`,
       // inside MapLibre's GL-state bracket.
@@ -275,6 +293,7 @@ export abstract class PlanarRasterLayer extends RasterCustomLayer {
     this.renderer?.destroy(gl);
     this.renderer = undefined;
     this.layout = undefined;
+    this.openingBandCount = undefined;
   }
 
   protected async createSource(context: {
@@ -289,6 +308,7 @@ export abstract class PlanarRasterLayer extends RasterCustomLayer {
     this.renderer?.destroy(gl);
     this.renderer = undefined;
     this.layout = undefined;
+    // `openingBandCount` stays: a retry opens the same source.
 
     const source = await this.openSource(context);
     if (source === null || signal.aborted) {
